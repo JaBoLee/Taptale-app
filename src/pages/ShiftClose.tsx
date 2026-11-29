@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useLocation } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { sb, ymd, uploadPhoto, fmtMoney, fmtTime, loadShiftTypes, loadMembers, type ShiftType, type Member } from '../lib/db'
 import { LineEditor, linesTotal, toRows, validLines, type Line } from '../components/LineEditor'
@@ -34,6 +35,7 @@ function PayPick({ label, value, tone, onPick }: { label: string; value: Pay | '
 export default function ShiftClose() {
   const { t } = useTranslation()
   const { profile } = useAuth()
+  const fromClockOut = !!(useLocation().state as { fromClockOut?: boolean } | null)?.fromClockOut
   const [types, setTypes] = useState<ShiftType[]>([])
   const [f, setF] = useState({ work_date: ymd(), shift_code: '', bill_count: '', bill_total: '', cash_open: '', cash_close: '' })
   const [file, setFile] = useState<File | null>(null)
@@ -139,6 +141,7 @@ export default function ShiftClose() {
 
   return (
     <Page title={t('close.title')} back="/">
+      {fromClockOut && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
       <Card>
         <span className="text-[15px] font-semibold">{t('close.close_shift')}</span>
         <Field label={t('close.photo')} hint={t('close.photo_hint')}>

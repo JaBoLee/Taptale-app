@@ -467,7 +467,8 @@
     "hint_in": "Adding cash to the drawer, e.g. change – not recorded in the accounts",
     "from_owner": "Cash from owner (if any)",
     "from_none": "Not specified / shop change",
-    "bank": "Bank deposit"
+    "bank": "Bank deposit",
+    "after_clockout": "Clocked out ✓ Now close your shift: photo of the shift-close slip, totals and the cash count"
   },
   "receipt": {
     "title": "Receipt photo",

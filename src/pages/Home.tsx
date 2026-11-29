@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../lib/auth'
 import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, type ShiftType } from '../lib/db'
@@ -58,6 +58,7 @@ function ClockCard() {
   const last = today[today.length - 1]
   const nextKind: 'in' | 'out' = last?.kind === 'in' ? 'out' : 'in'
 
+  const navigate = useNavigate()
   const clock = async () => {
     setBusy(true)
     setMsg(null)
@@ -69,6 +70,11 @@ function ClockCard() {
         setMsg({ ok: false, text: m ? t('clock.too_far', { m: m[1] }) : error.message.includes('location not set') ? t('clock.no_shop') : t('clock.failed') })
       } else {
         setMsg({ ok: true, text: nextKind === 'in' ? t('clock.done_in') : t('clock.done_out') })
+        // พนักงานลงเวลาออก → ไปหน้าปิดกะทันที (ถ้ายังไม่ได้ปิดกะของวันนี้)
+        if (nextKind === 'out' && profile?.role !== 'owner') {
+          const { data: done } = await sb.from('shift_closes').select('id').eq('profile_id', profile!.id).gte('created_at', new Date(Date.now() - 12 * 3600e3).toISOString()).limit(1)
+          if (!done?.length) { navigate('/shift-close', { state: { fromClockOut: true } }); return }
+        }
         load()
       }
     } catch {
