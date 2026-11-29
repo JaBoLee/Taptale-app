@@ -66,7 +66,8 @@ const kfmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : 
 function Growth({ view }: { view: View }) {
   const { t, i18n } = useTranslation()
   const [data, setData] = useState<Awaited<ReturnType<typeof loadPeriod>> | null>(null)
-  const [mode, setMode] = useState<'month' | 'cum'>('month')
+  const [mode, setMode] = useState<'month' | 'cum' | 'bal'>('month')
+  const [bal, setBal] = useState<Record<string, number>>({})
   useEffect(() => {
     let live = true
     const to = ymd(); const [y, m] = to.split('-').map(Number)
@@ -89,11 +90,25 @@ function Growth({ view }: { view: View }) {
     }
     return out
   }, [data, view])
+  // เงินคงเหลือตามบัญชี ณ สิ้นเดือน (รวมเงินทุน/หนี้ ยอดยกมา และปรับยอด) — ทั้งร้าน
+  useEffect(() => {
+    if (mode !== 'bal' || !rows.length || rows.every((r) => bal[r.m] !== undefined)) return
+    const today = ymd()
+    Promise.all(rows.map(async (r) => {
+      const [y, mo] = r.m.split('-').map(Number)
+      const end = new Date(Date.UTC(y, mo, 0)).toISOString().slice(0, 10)
+      const { data: b } = await sb.rpc('book_balance', { p_date: end < today ? end : today })
+      const x = (b ?? {}) as Record<string, number>
+      return [r.m, Number(x.capital ?? 0) + Number(x.pos ?? 0) + Number(x.income ?? 0) - Number(x.expense ?? 0)] as const
+    })).then((v) => setBal(Object.fromEntries(v)))
+  }, [mode, rows, bal])
   const loc = i18n.language === 'th' ? 'th-TH' : i18n.language === 'my' ? 'my-MM' : 'en-GB'
   const mon = (k: string) => new Date(`${k}-15`).toLocaleDateString(loc, { month: 'short' })
   if (!data) return <Card><span className="text-[13px] font-semibold">{t('dash.growth')}</span><Loading /></Card>
   if (!rows.length) return null
-  const line = rows.map((r) => (mode === 'cum' ? r.cum : r.net))
+  const val = (r: (typeof rows)[number]) => (mode === 'cum' ? r.cum : mode === 'bal' ? bal[r.m] ?? 0 : r.net)
+  const lineLabel = t(mode === 'cum' ? 'dash.g_cum' : mode === 'bal' ? 'dash.g_bal' : 'dash.g_net')
+  const line = rows.map(val)
   const hi = Math.max(1, ...rows.map((r) => Math.max(r.inc, r.exp)), ...line), lo = Math.min(0, ...line)
   const W = 320, H = 170, top = 10, bot = 22, n = rows.length, gw = W / n
   const yv = (v: number) => top + ((hi - v) / (hi - lo)) * (H - top - bot)
@@ -104,7 +119,8 @@ function Growth({ view }: { view: View }) {
     <Card>
       <span className="text-[13px] font-semibold">{t('dash.growth')}</span>
       <span className="text-xs text-muted">{t('dash.g_hint')}</span>
-      <Seg label={t('dash.g_line')} value={mode} onChange={setMode} options={[{ value: 'month', label: t('dash.g_net') }, { value: 'cum', label: t('dash.g_cum') }]} />
+      <Seg label={t('dash.g_line')} value={mode} onChange={setMode} options={[{ value: 'month', label: t('dash.g_net') }, { value: 'cum', label: t('dash.g_cum') }, { value: 'bal', label: t('dash.g_bal') }]} />
+      {mode === 'bal' && <span className="text-[11px] text-muted">{t('dash.g_bal_hint')}</span>}
       <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={t('dash.growth')}>
         {[hi, (hi + lo) / 2, lo].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
           <g key={v}><line x1={0} x2={W} y1={yv(v)} y2={yv(v)} stroke="var(--color-line)" strokeWidth={1} />
@@ -128,13 +144,13 @@ function Growth({ view }: { view: View }) {
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
         <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-teal align-middle" />{t('dash.g_income')}</span>
         <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-amber align-middle" />{t('dash.g_expense')}</span>
-        <span><i className="mr-1 inline-block h-0.5 w-3 bg-ink align-middle" />{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
+        <span><i className="mr-1 inline-block h-0.5 w-3 bg-ink align-middle" />{lineLabel}</span>
       </div>
       <div className="grid grid-cols-[38px_minmax(0,1fr)_34px_minmax(0,1fr)_minmax(0,1fr)] gap-x-1.5 gap-y-1.5 text-[11px] leading-tight tabular-nums">
-        <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">±%</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
+        <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">±%</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{lineLabel}</span>
         {rows.map((r, i) => {
           const p = i ? pct(r.inc, rows[i - 1].inc) : null
-          const v = mode === 'cum' ? r.cum : r.net
+          const v = val(r)
           return (
             <div key={r.m} className="contents">
               <span className="whitespace-nowrap">{mon(r.m)} {r.m.slice(2, 4)}</span>

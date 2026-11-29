@@ -5,6 +5,7 @@ import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 import { PosTab } from '../components/PosTab'
+import { BalanceTab } from '../components/BalanceTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | null
@@ -407,7 +408,7 @@ export default function Accounting() {
   const [month, setMonth] = useState(ymd().slice(0, 7))
   const [entries, setEntries] = useState<Entry[]>([])
   const [pending, setPending] = useState<Rcpt[]>([])
-  const [tab, setTab] = useState<'review' | 'manual' | 'pos' | 'cash'>(() => (new URLSearchParams(window.location.search).get('tab') === 'pos' ? 'pos' : 'review'))
+  const [tab, setTab] = useState<'review' | 'manual' | 'pos' | 'cash' | 'bal'>(() => { const q = new URLSearchParams(window.location.search).get('tab'); return q === 'pos' || q === 'bal' ? q : 'review' })
   const [mf, setMf] = useState({ entry_date: ymd(), direction: 'expense' as 'income' | 'expense', amount: '', vat: '', category: 'other', vendor: '', description: '', doc_no: '', inv_hp: false,
     channel: 'transfer' as 'cash' | 'transfer' | 'owner_cash', holder: '' })
   const [mLines, setMLines] = useState<Line[]>([])
@@ -475,7 +476,7 @@ export default function Accounting() {
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.net')}</span><b className={income - expense >= 0 ? 'text-ok' : 'text-bad'}>{fmtMoney(income - expense)}</b></Card>
       </div>
       <Seg label={t('acct.mode')} value={tab} onChange={setTab} options={[
-        { value: 'review', label: `${t('acct.review')}${pending.length ? ` (${pending.length})` : ''}` }, { value: 'manual', label: t('acct.manual') }, { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }]} />
+        { value: 'review', label: `${t('acct.review')}${pending.length ? ` (${pending.length})` : ''}` }, { value: 'manual', label: t('acct.manual') }, { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }]} />
       <Msg msg={msg} />
 
       {tab === 'review' && (
@@ -517,6 +518,7 @@ export default function Accounting() {
       {tab === 'cash' && <CashTab month={month} owners={owners} />}
 
       {tab === 'pos' && <PosTab month={month} />}
+      {tab === 'bal' && <BalanceTab />}
 
       <Card>
         <Row><span className="text-[15px] font-semibold">{t('acct.entries')}</span><span className="flex gap-1.5"><Button small onClick={exportCsv}>CSV</Button><Button small variant="primary" onClick={exportAccountant}>{t('acct.export_acc')}</Button></span></Row>
