@@ -91,7 +91,7 @@ export default function OwnerHome() {
   }, [])
 
   const links = [
-    { to: '/team', label: t('owner.l_team') }, { to: '/payroll', label: t('owner.l_payroll') }, { to: '/users', label: t('owner.l_users') },
+    { to: '/dashboard', label: t('owner.l_dash') }, { to: '/team', label: t('owner.l_team') }, { to: '/payroll', label: t('owner.l_payroll') }, { to: '/users', label: t('owner.l_users') },
     { to: '/orders', label: t('owner.l_orders') }, { to: '/empty-kegs', label: t('owner.l_empty') }, { to: '/accounting', label: t('owner.l_acct') },
     { to: '/items', label: t('owner.l_items') }, { to: '/recipes', label: t('owner.l_menus') }, { to: '/settings', label: t('owner.l_settings') },
     { to: '/schedule', label: t('sched.mine') },

@@ -662,7 +662,8 @@
     "cash_review_note": "Note (optional), e.g. owner added change",
     "cash_review_ok": "Confirm · hide this item",
     "pos_mixed": "Mixed-payment bills to split",
-    "pos_mismatch": "Days where POS ≠ shift close (7 days)"
+    "pos_mismatch": "Days where POS ≠ shift close (7 days)",
+    "l_dash": "Dashboard"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
@@ -820,5 +821,33 @@
     "from_date": "Starts",
     "entity": "In the name of",
     "add_rule": "+ Add rule"
+  },
+  "dash": {
+    "title": "Dashboard",
+    "range": "Period",
+    "today": "Today",
+    "d7": "7 days",
+    "month": "This month",
+    "custom": "Custom",
+    "from": "From",
+    "to": "To",
+    "view": "View",
+    "v_all": "Whole shop",
+    "vs_prev": "▲▼ vs the previous period of the same length",
+    "sales": "Sales",
+    "expense": "Expenses",
+    "profit": "Gross profit",
+    "bills_avg": "Bills · avg/bill",
+    "prov_note": "{{n}} day(s) without POS data yet; shift-close totals used as provisional",
+    "prov_view": "Provisional shift-close totals have no channel, so they count only in the whole-shop view",
+    "daily": "Daily sales",
+    "avg": "avg",
+    "prov_legend": "Provisional (shift close)",
+    "channels": "Paid by",
+    "by_cat": "Sales by category",
+    "expense_cat": "Expenses by category",
+    "top": "Top menu items",
+    "drawer": "Cash in drawer (last close)",
+    "drawer_at": "Closed {{d}}"
   }
 }

@@ -23,6 +23,7 @@ import Accounting from './pages/Accounting'
 import Payroll from './pages/Payroll'
 import Settings from './pages/Settings'
 import OwnerHome from './pages/OwnerHome'
+import Dashboard from './pages/Dashboard'
 
 function NotConfigured() {
   const { t } = useTranslation()
@@ -62,6 +63,7 @@ function Routed() {
         <Route path="/shift-close" element={<ShiftClose />} />
         <Route path="/receipt" element={<Receipt />} />
         <Route path="/owner" element={O(<OwnerHome />)} />
+        <Route path="/dashboard" element={O(<Dashboard />)} />
         <Route path="/users" element={O(<Users />)} />
         <Route path="/team" element={O(<Team />)} />
         <Route path="/payroll" element={O(<Payroll />)} />
