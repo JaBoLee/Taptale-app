@@ -109,14 +109,16 @@ React + Vite + TypeScript + Tailwind, PWA บน GitHub Pages, Supabase (Postgre
 
 - 29 พ.ย.: บัญชี → เงินสด → รายการนำเงินไปเก็บ: เจ้าของเลือก/แก้คนรับเงินได้ (update cash_movements.holder_id + note) สำหรับรายการเก่าที่พิมพ์ชื่อเอง (เช่น "อาลี" → จารย์ลี)
 
-## บัญชีใหม่ + POS + แดชบอร์ด (29 พ.ย. · ขึ้นเว็บแล้ว · รัน 0017 แล้ว · deploy account-sync แล้ว · **รอบอสปิด Verify JWT ของ account-sync**)
+## บัญชีใหม่ + POS + แดชบอร์ด (29 พ.ย. · ขึ้นเว็บแล้ว · รัน 0017 แล้ว · deploy account-sync แล้ว · Verify JWT ปิดแล้ว · ทดสอบ cron ผ่าน 29 พ.ย. 18:33)
 - แผน/คำตอบบอส: เอกสาร "Tap&Tale · แผนระบบบัญชีใหม่" https://claude.ai/artifact/GCs2Fg3d8sCCRi3pUJeBYy
 - 0017: ledger.invoice_to_hp (รายจ่าย: ใบเสร็จในนามห้าง = hp, นอกนั้น = iew) + sheet_synced_at + updated_at (trigger ไม่นับ sheet_synced_at) · source 'import' · suppliers.invoice_to_hp (จำค่า)
   · entity_rules (channel transfer/cash/card/other + from_date → hp/iew; ตั้งต้น โอน ≥ 2026-10-03 = hp, ที่เหลือ iew) · pos_bills (pk เลขที่ใบเสร็จ, business_date ตัดวัน 06:00, pay_kind, split สำหรับจ่ายผสม) · pos_items · pos_menu_map (51 เมนูจากไฟล์ POS จัดหมวด beer/food/drink/other + glass_ml S250 L500 Singha 500/1000)
   · app_settings account_sync {time 05:00, cutoff_hour 6, tolerance 100} · cron 'account-sync' 0 22 * * * UTC → run_account_sync() · rpc set_account_sync_time(HH:MM) (เจ้าของ)
 - Edge Function account-sync (supabase/functions/account-sync/index.ts + logic.ts; deploy ผ่าน dashboard ต้องรวมเป็นไฟล์เดียว: `python3 scripts/bundle_fn.py account-sync`) โหมด all/pull/push/setup · สร้าง Sheet "Tap&Tale บัญชี" ในโฟลเดอร์ Tap&Tale · แท็บ สรุปรายเดือน, ยอดขายรายวัน, รายการบัญชี, รายละเอียดสินค้า, เงินสดรับ-จ่าย ห้าง/อิ้ว, POS บิล, POS สินค้า (หุ้นส่วนวาง), log · แท็บแอปล็อกไว้ · เขียนทับทั้งแท็บทุกครั้ง · ส่งเฉพาะรายการยืนยันแล้ว
 - แอป: บัญชี → แท็บ POS ใหม่ (components/PosTab.tsx: สถานะ/ปุ่มซิงก์, แบ่งยอดบิลจ่ายผสม, จัดหมวดเมนูใหม่, ยอดรายวัน+เทียบใบปิดกะ) · ช่องติ๊ก "ใบเสร็จออกในนามห้างหุ้นส่วน" (ตรวจใบเสร็จ/ลงเอง/แก้) · หมวดใหม่ marketing/repair/fees/equipment · ตั้งค่า → AccountSettings (เวลา/ตัดวัน/คลาดเคลื่อน/กฎในนาม) · หน้าเจ้าของ: เตือนบิลจ่ายผสม + วัน POS ไม่ตรง · /dashboard (pages/Dashboard.tsx)
-- ยังไม่ทำ: นำเข้าบัญชีเก่าจาก Gemini (รอลิงก์) · คำสั่งสำเร็จรูปให้ Claude ของอิ้ว (หลังมีลิงก์ชีท) · yield เบียร์จาก POS (เฟส 2) · อัปเดตคู่มือ
+- Sheet "Tap&Tale บัญชี": https://docs.google.com/spreadsheets/d/12zkavWXuDo8-HyD1yM8Y1zLQqVVj1Sv8KEokvJzyraI/edit (owner mathfirststep@gmail.com, บอสแชร์ให้อิ้ว)
+- บัญชีเก่า (Gemini): https://docs.google.com/spreadsheets/d/1TN-Mx2C4gOn3fGxpAMHBXAadf8kz1idPb_OaQvzJ6lo/edit · บอสตัดสินใจ: รายรับ ม.ค.–ต.ค. จากชีทเก่า (ตรวจกับรูป statement 37 รูป ไล่ยอดคงเหลือ — Gemini นับยอดยกมา/เงินจ่ายออกเป็นรายรับ และตกบางรายการ) · รายรับ พ.ย. ไม่ลง (Claude ของอิ้วลงจาก POS) · ชำระหนี้ ไม่นับรายจ่าย · รายจ่ายเก่า = อิ้ว ยกเว้นใบเสร็จในนาม "ห้างหุ้นส่วนสามัญ แทป แอนด์ เทล" (TAX ID 0992004518750; ตรวจจาก OCR รูปใบเสร็จ) · โอนให้บุคคล: SAW YAY SHEL 1,000 = ค่าแรง/เบิกล่วงหน้า, 1 พ.ย. 1,600 / วณิชชา 1,600×2 = นักดนตรี, KYAW ZIN LINN 1,734 = ค่าแรง (2 แถวซ้ำ เหลือ 1), NAN MAY KHIN KHIN OO 15,000 = เงินเดือน, 23 ต.ค. เกียรติศักดิ์ 101 และ 4 พ.ย. รัชกิช 450 = "รอระบุ"
+- ยังไม่ทำ: นำเข้าบัญชีเก่าจาก Gemini (กำลังตรวจ) · คำสั่งสำเร็จรูปให้ Claude ของอิ้ว (หลังมีลิงก์ชีท) · yield เบียร์จาก POS (เฟส 2) · อัปเดตคู่มือ
 
 ## รอคำตอบจากบอส
 - แท็บ "ต้องสั่ง" อัปเดตทุกครั้งที่นับสต๊อก (แนะนำ) หรือวันละครั้ง 07:00
