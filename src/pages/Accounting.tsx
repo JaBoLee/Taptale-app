@@ -4,14 +4,15 @@ import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
+import { PosTab } from '../components/PosTab'
 
-interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null
+interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | null
   doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null }
 interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
-  kind?: string; vendor?: string | null; doc_no?: string | null; amount?: number | null }
+  kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null }
 
-const CATS = ['food', 'beer', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'sales', 'keg_sale', 'other']
+const CATS = ['food', 'beer', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'marketing', 'repair', 'fees', 'equipment', 'sales', 'keg_sale', 'other']
 
 function monthRange(m: string) {
   const [y, mo] = m.split('-').map(Number)
@@ -44,7 +45,7 @@ function PaidBy({ channel, holder, owners, income, onChange }: { channel: string
 function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDone: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
-  const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '', vat: '', has_tax_invoice: false, category: 'food',
+  const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '', vat: '', has_tax_invoice: false, inv_hp: false, category: 'food',
     channel: 'transfer' as 'cash' | 'transfer' | 'owner_cash', holder: '' })
   const [lines, setLines] = useState<Line[]>([])
   const [linked, setLinked] = useState<{ id: string; cash_movement_id: string | null; source?: string } | null | undefined>(undefined)
@@ -81,6 +82,16 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   }, [r.id])
   const [busy, setBusy] = useState(false)
   useEffect(() => { photoUrl(r.photo_path).then(setUrl) }, [r.photo_path])
+  // ใบเสร็จในนามห้าง: จำค่าจากผู้ขาย (supplier) หรือรายการก่อนหน้าของผู้ขายชื่อเดียวกัน
+  useEffect(() => {
+    (async () => {
+      let v = false
+      if (r.supplier_id) v = !!((await sb.from('suppliers').select('invoice_to_hp').eq('id', r.supplier_id).maybeSingle()).data as { invoice_to_hp?: boolean } | null)?.invoice_to_hp
+      const name = r.vendor ?? r.supplier_hint
+      if (!v && name) v = !!((await sb.from('ledger').select('invoice_to_hp').eq('vendor', name).eq('direction', 'expense').order('created_at', { ascending: false }).limit(1)).data as { invoice_to_hp: boolean }[] | null)?.[0]?.invoice_to_hp
+      if (v) setF((x) => ({ ...x, inv_hp: true }))
+    })()
+  }, [r.supplier_id, r.vendor, r.supplier_hint])
 
   const post = async () => {
     const amount = Number(f.amount) || linesTotal(lines)
@@ -88,7 +99,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (!amount || (f.channel === 'owner_cash' && !f.holder && !fromDrawer)) return
     setBusy(true)
     const row = { entry_date: f.entry_date, direction: 'expense', amount, vat: f.vat ? Number(f.vat) : null,
-      has_tax_invoice: f.has_tax_invoice, category: f.category, vendor: f.vendor || null, doc_no: f.doc_no || null }
+      has_tax_invoice: f.has_tax_invoice, invoice_to_hp: f.inv_hp, category: f.category, vendor: f.vendor || null, doc_no: f.doc_no || null }
     // มีรายการบัญชีเงินสดจากลิ้นชักอยู่แล้ว → แก้รายการเดิม ไม่ลงซ้ำ
     let id = linked?.id ?? null
     let error = null
@@ -100,6 +111,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     }
     if (!error && id && picked) await sb.from('ledger').update({ receipt_id: r.id }).eq('id', id)
     if (!error && id) error = await saveLedgerLines(id, lines, linked?.cash_movement_id, r.id)
+    if (!error && r.supplier_id) await sb.from('suppliers').update({ invoice_to_hp: f.inv_hp }).eq('id', r.supplier_id)
     if (!error) await sb.from('receipts').update({ status: 'posted', ocr: { vendor: f.vendor, amount, vat: f.vat ? Number(f.vat) : null } }).eq('id', r.id)
     setBusy(false); onDone()
   }
@@ -136,6 +148,10 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       {linked !== undefined && linked?.source !== 'cash_drawer' && <PaidBy channel={f.channel} holder={f.holder} owners={owners} onChange={(c, h) => setF({ ...f, channel: c, holder: h })} />}
       {linked?.source === 'cash_drawer' && <span className="w-fit rounded-xl bg-tealbg px-3 py-1.5 text-xs font-bold text-tealink">{t('acct.from_drawer')}</span>}
       <label className="flex min-h-11 items-center gap-2 text-sm">
+        <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.inv_hp} onChange={(e) => setF({ ...f, inv_hp: e.target.checked })} />{t('acct.inv_hp')}
+      </label>
+      <span className="-mt-2 text-xs text-muted">{t('acct.inv_hp_hint')}</span>
+      <label className="flex min-h-11 items-center gap-2 text-sm">
         <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.has_tax_invoice} onChange={(e) => setF({ ...f, has_tax_invoice: e.target.checked })} />{t('acct.tax_invoice')}
       </label>
       <div className="grid grid-cols-2 gap-2">
@@ -149,7 +165,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
 function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSaved: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
-  const [edit, setEdit] = useState<{ vendor: string; doc_no: string; lines: Line[] } | null>(null)
+  const [edit, setEdit] = useState<{ vendor: string; doc_no: string; inv_hp: boolean; lines: Line[] } | null>(null)
   const [busy, setBusy] = useState(false)
   useEffect(() => {
     if (!e.receipt_id) return
@@ -162,7 +178,7 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
   const save = async () => {
     if (!edit) return
     setBusy(true)
-    await sb.from('ledger').update({ vendor: edit.vendor || null, doc_no: edit.doc_no || null }).eq('id', e.id)
+    await sb.from('ledger').update({ vendor: edit.vendor || null, doc_no: edit.doc_no || null, invoice_to_hp: e.direction === 'expense' && edit.inv_hp }).eq('id', e.id)
     await saveLedgerLines(e.id, edit.lines, e.cash_movement_id, e.receipt_id)
     setBusy(false); setEdit(null); onSaved()
   }
@@ -172,6 +188,11 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
         <Field label={e.direction === 'income' ? t('acct.payer') : t('acct.vendor')}><input className={inputCls} value={edit.vendor} onChange={(x) => setEdit({ ...edit, vendor: x.target.value })} /></Field>
         <Field label={t('acct.doc_no')}><input className={inputCls} value={edit.doc_no} onChange={(x) => setEdit({ ...edit, doc_no: x.target.value })} /></Field>
       </div>
+      {e.direction === 'expense' && (
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" className="h-5 w-5 accent-amberink" checked={edit.inv_hp} onChange={(x) => setEdit({ ...edit, inv_hp: x.target.checked })} />{t('acct.inv_hp')}
+        </label>
+      )}
       <LineEditor lines={edit.lines} onChange={(ls) => setEdit({ ...edit, lines: ls })} />
       {edit.lines.length > 0 && Math.abs(linesTotal(edit.lines) - e.amount) > 0.5 && <span className="text-xs text-warn">{t('lines.mismatch', { a: fmtMoney(linesTotal(edit.lines)), b: fmtMoney(e.amount) })}</span>}
       <div className="grid grid-cols-2 gap-2"><Button onClick={() => setEdit(null)}>{t('common.cancel')}</Button><Button variant="primary" disabled={busy} onClick={save}>{t('common.save')}</Button></div>
@@ -190,7 +211,7 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
       {lines.length === 0 && <span className="text-xs text-muted">{t('lines.none')}</span>}
       <div className="flex flex-wrap gap-2 pt-1">
         {url && <a href={url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl border-[1.5px] border-edge bg-white px-3 text-sm font-semibold">{t('acct.receipt_photo')}</a>}
-        <Button small onClick={() => setEdit({ vendor: e.vendor ?? '', doc_no: e.doc_no ?? '', lines: lines.length ? fromRows(lines) : [emptyLine()] })}>{t('lines.edit')}</Button>
+        <Button small onClick={() => setEdit({ vendor: e.vendor ?? '', doc_no: e.doc_no ?? '', inv_hp: !!e.invoice_to_hp, lines: lines.length ? fromRows(lines) : [emptyLine()] })}>{t('lines.edit')}</Button>
       </div>
     </div>
   )
@@ -382,15 +403,14 @@ export default function Accounting() {
   const [month, setMonth] = useState(ymd().slice(0, 7))
   const [entries, setEntries] = useState<Entry[]>([])
   const [pending, setPending] = useState<Rcpt[]>([])
-  const [tab, setTab] = useState<'review' | 'manual' | 'pos' | 'cash'>('review')
-  const [mf, setMf] = useState({ entry_date: ymd(), direction: 'expense' as 'income' | 'expense', amount: '', vat: '', category: 'other', vendor: '', description: '', doc_no: '',
+  const [tab, setTab] = useState<'review' | 'manual' | 'pos' | 'cash'>(() => (new URLSearchParams(window.location.search).get('tab') === 'pos' ? 'pos' : 'review'))
+  const [mf, setMf] = useState({ entry_date: ymd(), direction: 'expense' as 'income' | 'expense', amount: '', vat: '', category: 'other', vendor: '', description: '', doc_no: '', inv_hp: false,
     channel: 'transfer' as 'cash' | 'transfer' | 'owner_cash', holder: '' })
   const [mLines, setMLines] = useState<Line[]>([])
   const [owners, setOwners] = useState<Member[]>([])
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
   useEffect(() => { loadMembers().then((ms) => setOwners(ms.filter((x) => x.role === 'owner'))) }, [])
-  const [pos, setPos] = useState<{ cols: string[]; rows: Record<string, unknown>[]; dateCol: string; amountCol: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
@@ -428,7 +448,7 @@ export default function Accounting() {
     if (!manualOk) return
     setBusy(true)
     const { data: ins, error } = await sb.from('ledger').insert({ entry_date: mf.entry_date, direction: mf.direction, amount: Number(mf.amount) || linesTotal(mLines), vat: mf.vat ? Number(mf.vat) : null,
-      category: mf.category, vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: mf.channel,
+      category: mf.category, vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: mf.channel, invoice_to_hp: mf.direction === 'expense' && mf.inv_hp,
       holder_id: mf.channel === 'owner_cash' ? mf.holder : null }).select('id').single()
     const le = !error && ins ? await saveLedgerLines((ins as { id: string }).id, mLines) : null
     setMsg(error || le ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('common.saved') })
@@ -436,42 +456,6 @@ export default function Accounting() {
     setBusy(false)
   }
 
-  const readPos = async (file: File | null) => {
-    if (!file) return
-    const wb = XLSX.read(await file.arrayBuffer(), { cellDates: true })
-    const rows = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' }) as Record<string, unknown>[]
-    const cols = rows.length ? Object.keys(rows[0]) : []
-    const guess = (re: RegExp) => cols.find((c) => re.test(c)) ?? ''
-    setPos({ cols, rows, dateCol: guess(/date|วันที่|เวลา|time/i), amountCol: guess(/net|total|amount|ยอด|รวม|sales/i) })
-  }
-
-  const toYmd = (v: unknown): string | null => {
-    if (v instanceof Date) return ymd(v)
-    const s = String(v ?? '').trim()
-    let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/)
-    if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`
-    m = s.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/)
-    if (m) { let y = Number(m[3]); if (y < 100) y += 2000; if (y > 2400) y -= 543; return `${y}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}` }
-    return null
-  }
-  const posDaily = pos && pos.dateCol && pos.amountCol
-    ? Object.entries(pos.rows.reduce<Record<string, number>>((acc, r) => {
-        const d = toYmd(r[pos.dateCol]); const a = Number(String(r[pos.amountCol]).replace(/[^\d.-]/g, ''))
-        if (d && !Number.isNaN(a)) acc[d] = (acc[d] ?? 0) + a
-        return acc
-      }, {})).sort()
-    : []
-
-  const importPos = async () => {
-    if (!posDaily.length) return
-    setBusy(true)
-    const dates = posDaily.map(([d]) => d)
-    await sb.from('ledger').delete().eq('source', 'pos').in('entry_date', dates)
-    const { error } = await sb.from('ledger').insert(posDaily.map(([d, a]) => ({ entry_date: d, direction: 'income', amount: Math.round(a * 100) / 100, category: 'sales', source: 'pos', description: 'POS' })))
-    setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('acct.pos_done', { n: posDaily.length }) })
-    if (!error) { setPos(null); load() }
-    setBusy(false)
-  }
 
   const exportAccountant = () => exportForAccountant(month, entries, lines, owners, t)
   const exportCsv = () => downloadCsv(`taptale-ledger-${month}.csv`, [
@@ -516,6 +500,11 @@ export default function Accounting() {
             <Field label={t('acct.doc_no')}><input className={inputCls} value={mf.doc_no} onChange={(e) => setMf({ ...mf, doc_no: e.target.value })} /></Field>
           </div>
           <Field label={t('common.note')}><input className={inputCls} value={mf.description} onChange={(e) => setMf({ ...mf, description: e.target.value })} /></Field>
+          {mf.direction === 'expense' && (
+            <label className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="h-5 w-5 accent-amberink" checked={mf.inv_hp} onChange={(e) => setMf({ ...mf, inv_hp: e.target.checked })} />{t('acct.inv_hp')}
+            </label>
+          )}
           <LineEditor lines={mLines} onChange={setMLines} />
           <Button variant="primary" disabled={busy || !manualOk} onClick={addManual}>{t('common.save')}</Button>
         </Card>
@@ -523,24 +512,7 @@ export default function Accounting() {
 
       {tab === 'cash' && <CashTab month={month} owners={owners} />}
 
-      {tab === 'pos' && (
-        <Card>
-          <span className="text-xs text-muted">{t('acct.pos_hint')}</span>
-          <input type="file" accept=".csv,.xlsx,.xls" className="text-sm" onChange={(e) => readPos(e.target.files?.[0] ?? null)} />
-          {pos && (
-            <>
-              <div className="grid grid-cols-2 gap-2.5">
-                <Field label={t('acct.date_col')}><select className={inputCls} value={pos.dateCol} onChange={(e) => setPos({ ...pos, dateCol: e.target.value })}><option value="">–</option>{pos.cols.map((c) => <option key={c}>{c}</option>)}</select></Field>
-                <Field label={t('acct.amount_col')}><select className={inputCls} value={pos.amountCol} onChange={(e) => setPos({ ...pos, amountCol: e.target.value })}><option value="">–</option>{pos.cols.map((c) => <option key={c}>{c}</option>)}</select></Field>
-              </div>
-              {posDaily.map(([d, a]) => <Row key={d}><span>{fmtDate(d)}</span><span>{fmtMoney(a)}</span></Row>)}
-              {pos.rows.length > 0 && !posDaily.length && <span className="text-sm text-bad">{t('acct.pos_bad')}</span>}
-              <Button variant="primary" disabled={busy || !posDaily.length} onClick={importPos}>{t('acct.pos_import', { n: posDaily.length })}</Button>
-              <span className="text-xs text-muted">{t('acct.pos_replace')}</span>
-            </>
-          )}
-        </Card>
-      )}
+      {tab === 'pos' && <PosTab month={month} />}
 
       <Card>
         <Row><span className="text-[15px] font-semibold">{t('acct.entries')}</span><span className="flex gap-1.5"><Button small onClick={exportCsv}>CSV</Button><Button small variant="primary" onClick={exportAccountant}>{t('acct.export_acc')}</Button></span></Row>
@@ -552,7 +524,7 @@ export default function Accounting() {
               <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}{e.doc_no ? ` · #${e.doc_no}` : ''}</span>
-                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${e.channel === 'owner_cash' ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
+                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${e.channel === 'owner_cash' ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>

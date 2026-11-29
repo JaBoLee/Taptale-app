@@ -1,0 +1,308 @@
+// Edge Function: Sheet บัญชี "Tap&Tale บัญชี" (ไฟล์แยกจากไฟล์สำรอง อยู่ในโฟลเดอร์ Tap&Tale เดียวกัน)
+// - pull: อ่านแท็บ "POS บิล" / "POS สินค้า" (Claude ของหุ้นส่วนวางข้อมูลดิบ) → pos_bills / pos_items (กันซ้ำด้วยเลขที่ใบเสร็จ)
+// - push: เขียนแท็บที่แอปดูแล (รายการบัญชีที่ยืนยันแล้ว, รายละเอียดสินค้า, ยอดขายรายวัน, เงินสดรับ-จ่าย 2 ชุด, สรุปรายเดือน)
+// โหมด: all (cron วันละครั้ง) | pull | push | setup · เรียกได้โดย cron token, service role, หรือเจ้าของ
+// secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive.file)
+import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
+import {
+  CAT_TH, CH_TH, ENTITY_TH, POS_BILL_HEAD, POS_ITEM_HEAD, billParts, dailyRows, entityFor, num, parseBills, parseItems, posKey, r2,
+  type Entity, type PosBill, type PosItem, type Rule,
+} from './logic.ts'
+
+const cors = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Methods': 'POST, OPTIONS',
+}
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
+const TZ = 'Asia/Bangkok'
+const nowTh = () => new Date().toLocaleString('sv-SE', { timeZone: TZ })
+
+const T = {
+  ledger: 'รายการบัญชี', lines: 'รายละเอียดสินค้า', posBills: 'POS บิล', posItems: 'POS สินค้า', daily: 'ยอดขายรายวัน',
+  cashHp: 'เงินสดรับ-จ่าย ห้างหุ้นส่วน', cashIew: 'เงินสดรับ-จ่าย อิ้ว', month: 'สรุปรายเดือน', log: 'log',
+}
+const APP_TABS = [T.ledger, T.lines, T.daily, T.cashHp, T.cashIew, T.month, T.log]
+
+// ───────── Google ─────────
+async function googleToken(): Promise<string> {
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: Deno.env.get('GOOGLE_CLIENT_ID') ?? '', client_secret: Deno.env.get('GOOGLE_CLIENT_SECRET') ?? '',
+      refresh_token: Deno.env.get('GOOGLE_REFRESH_TOKEN') ?? '', grant_type: 'refresh_token' }),
+  })
+  const d = await res.json()
+  if (!d.access_token) throw new Error('google_auth: ' + JSON.stringify(d))
+  return d.access_token
+}
+async function g(token: string, url: string, init: RequestInit = {}) {
+  for (let attempt = 0; ; attempt++) {
+    const res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers ?? {}) } })
+    const text = await res.text()
+    if ((res.status === 429 || res.status === 503) && attempt < 5) { await new Promise((r) => setTimeout(r, Math.min(30000, 4000 * 2 ** attempt))); continue }
+    if (!res.ok) throw new Error(`google ${res.status} ${url.split('?')[0]}: ${text.slice(0, 300)}`)
+    return text ? JSON.parse(text) : {}
+  }
+}
+const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets'
+const enc = (title: string) => encodeURIComponent(`'${title}'`)
+
+interface AState { sheet_id?: string; sheet_url?: string; last_pull?: string; last_push?: string; last_error?: string | null }
+
+async function exists(token: string, id?: string) {
+  if (!id) return false
+  try { const f = await g(token, `https://www.googleapis.com/drive/v3/files/${id}?fields=id,trashed`); return !f.trashed } catch { return false }
+}
+
+/** หา/สร้างไฟล์ Sheet บัญชีในโฟลเดอร์ Tap&Tale เดียวกับไฟล์สำรอง + แท็บครบ + ล็อกแท็บที่แอปดูแล */
+async function ensureSheet(token: string, sb: SupabaseClient): Promise<AState & { sheet_id: string }> {
+  const { data: gs } = await sb.from('app_settings').select('value').eq('key', 'google').maybeSingle()
+  const google = (gs?.value ?? {}) as { folder_id?: string }
+  let folder = google.folder_id
+  if (!(await exists(token, folder))) {
+    const f = await g(token, 'https://www.googleapis.com/drive/v3/files', { method: 'POST', body: JSON.stringify({ name: 'Tap&Tale', mimeType: 'application/vnd.google-apps.folder' }) })
+    folder = f.id
+    await sb.from('app_settings').upsert({ key: 'google', value: { ...google, folder_id: folder, photos_folder_id: undefined, sheet_id: undefined }, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+  }
+  const { data: as } = await sb.from('app_settings').select('value').eq('key', 'account_sheet').maybeSingle()
+  const st = (as?.value ?? {}) as AState
+  let fresh = false
+  if (!(await exists(token, st.sheet_id))) {
+    const f = await g(token, 'https://www.googleapis.com/drive/v3/files', { method: 'POST',
+      body: JSON.stringify({ name: 'Tap&Tale บัญชี', mimeType: 'application/vnd.google-apps.spreadsheet', parents: [folder] }) })
+    st.sheet_id = f.id; st.sheet_url = `https://docs.google.com/spreadsheets/d/${f.id}/edit`; fresh = true
+  }
+  // แท็บครบตามลำดับ (POS ไว้ท้าย ให้หุ้นส่วนหาเจอง่าย)
+  const meta = await g(token, `${SHEETS}/${st.sheet_id}?fields=sheets(properties(sheetId,title),protectedRanges(protectedRangeId))`)
+  const have = new Map<string, { id: number; prot: boolean }>(
+    (meta.sheets ?? []).map((s: { properties: { title: string; sheetId: number }; protectedRanges?: unknown[] }) => [s.properties.title, { id: s.properties.sheetId, prot: !!s.protectedRanges?.length }]))
+  const order = [T.month, T.daily, T.ledger, T.lines, T.cashHp, T.cashIew, T.posBills, T.posItems, T.log]
+  const add = order.filter((t) => !have.has(t)).map((title) => ({ addSheet: { properties: { title } } }))
+  if (add.length) {
+    const r = await g(token, `${SHEETS}/${st.sheet_id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: add }) })
+    for (const rep of r.replies ?? []) if (rep.addSheet) have.set(rep.addSheet.properties.title, { id: rep.addSheet.properties.sheetId, prot: false })
+  }
+  const reqs: unknown[] = []
+  if (fresh && have.has('Sheet1')) reqs.push({ deleteSheet: { sheetId: have.get('Sheet1')!.id } })
+  for (const t of APP_TABS) {
+    const s = have.get(t)
+    if (s && !s.prot) reqs.push({ addProtectedRange: { protectedRange: { range: { sheetId: s.id }, description: 'แอปเขียนให้อัตโนมัติ · แก้ที่แอป', warningOnly: false, editors: { users: [] } } } })
+  }
+  for (const [t, head] of [[T.posBills, POS_BILL_HEAD], [T.posItems, POS_ITEM_HEAD]] as const) {
+    const s = have.get(t)!
+    reqs.push({ updateSheetProperties: { properties: { sheetId: s.id, gridProperties: { frozenRowCount: 1 } }, fields: 'gridProperties.frozenRowCount' } })
+    const cur = await g(token, `${SHEETS}/${st.sheet_id}/values/${enc(t)}!A1:A1`)
+    if (!cur.values?.length) await g(token, `${SHEETS}/${st.sheet_id}/values/${enc(t)}!A1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [head] }) })
+  }
+  if (reqs.length) await g(token, `${SHEETS}/${st.sheet_id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: reqs }) })
+  await saveState(sb, st)
+  return st as AState & { sheet_id: string }
+}
+async function saveState(sb: SupabaseClient, st: AState) {
+  await sb.from('app_settings').upsert({ key: 'account_sheet', value: st, updated_at: new Date().toISOString() }, { onConflict: 'key' })
+}
+async function writeTab(token: string, sheetId: string, title: string, rows: unknown[][]) {
+  await g(token, `${SHEETS}/${sheetId}/values/${enc(title)}:clear`, { method: 'POST', body: '{}' })
+  const values = rows.map((r) => r.map((v) => (v == null ? '' : v)))
+  await g(token, `${SHEETS}/${sheetId}/values/${enc(title)}!A1?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values }) })
+}
+async function appendLog(token: string, sheetId: string, row: unknown[]) {
+  await g(token, `${SHEETS}/${sheetId}/values/${enc(T.log)}!A1:append?valueInputOption=RAW`, { method: 'POST', body: JSON.stringify({ values: [row] }) })
+}
+
+// ───────── Data ─────────
+async function allRows<Tp = Record<string, unknown>>(sb: SupabaseClient, table: string, select = '*', order = 'created_at'): Promise<Tp[]> {
+  const out: Tp[] = []
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await sb.from(table).select(select).order(order).range(from, from + 999)
+    if (error) throw new Error(`${table}: ${error.message}`)
+    out.push(...((data ?? []) as Tp[]))
+    if (!data || data.length < 1000) break
+  }
+  return out
+}
+
+async function pull(token: string, sheetId: string, sb: SupabaseClient, cutoff: number) {
+  const get = async (t: string) => (await g(token, `${SHEETS}/${sheetId}/values/${enc(t)}!A1:Z?valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=SERIAL_NUMBER`)).values ?? []
+  const bills = parseBills(await get(T.posBills), cutoff)
+  const items = parseItems(await get(T.posItems), cutoff)
+  for (let i = 0; i < bills.length; i += 500) {
+    const { error } = await sb.from('pos_bills').upsert(bills.slice(i, i + 500).map((b) => ({ ...b, imported_at: new Date().toISOString() })), { onConflict: 'receipt_no' })
+    if (error) throw new Error('pos_bills: ' + error.message)
+  }
+  // รายการสินค้า: แทนของเดิมทั้งใบเสร็จ
+  const rnos = [...new Set(items.map((i) => i.receipt_no))]
+  for (let i = 0; i < rnos.length; i += 200) {
+    const chunk = rnos.slice(i, i + 200)
+    await sb.from('pos_items').delete().in('receipt_no', chunk)
+    const rows = items.filter((it) => chunk.includes(it.receipt_no))
+    const { error } = await sb.from('pos_items').insert(rows)
+    if (error) throw new Error('pos_items: ' + error.message)
+  }
+  // ชื่อเมนูใหม่ที่ยังไม่จัดหมวด → ใส่ไว้เป็น "อื่น ๆ" ให้บอสจัดในแอป
+  const keys = [...new Set(items.map((i) => posKey(i.name)).filter(Boolean))]
+  if (keys.length) await sb.from('pos_menu_map').upsert(keys.map((k) => ({ pos_key: k })), { onConflict: 'pos_key', ignoreDuplicates: true })
+  return { bills: bills.length, items: items.length, mixed: bills.filter((b) => b.pay_kind === 'mixed').length }
+}
+
+interface Led {
+  id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; category: string | null; vendor: string | null; description: string | null
+  doc_no: string | null; source: string; receipt_id: string | null; cash_movement_id: string | null; channel: string | null; holder_id: string | null
+  invoice_to_hp: boolean; created_by: string | null; created_at: string
+}
+
+async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: number, tolerance: number) {
+  const [ledAll, receipts, profiles, lines, rulesRaw, bills, items, map, closes] = await Promise.all([
+    allRows<Led>(sb, 'ledger'),
+    allRows<{ id: string; status: string; drive_url: string | null }>(sb, 'receipts', 'id, status, drive_url'),
+    allRows<{ id: string; display_name: string | null; username: string }>(sb, 'profiles', 'id, display_name, username', 'id'),
+    allRows<Record<string, unknown>>(sb, 'ledger_lines'),
+    allRows<Rule>(sb, 'entity_rules', 'channel, from_date, entity', 'id'),
+    allRows<PosBill & { split: Record<string, number> | null }>(sb, 'pos_bills', '*', 'sold_at'),
+    allRows<PosItem>(sb, 'pos_items', '*', 'sold_at'),
+    allRows<{ pos_key: string; category: string }>(sb, 'pos_menu_map', 'pos_key, category', 'pos_key'),
+    allRows<{ closed_at: string; bill_total: number | null }>(sb, 'shift_closes', 'closed_at, bill_total', 'closed_at'),
+  ])
+  const rcp = new Map(receipts.map((r) => [r.id, r]))
+  const who = (id: string | null) => { const p = profiles.find((x) => x.id === id); return p ? p.display_name || p.username : '' }
+  // ยืนยันแล้ว = ไม่ได้ผูกกับใบเสร็จที่ยังรอตรวจ · ยอดขายมาจาก POS (ไม่ใช้รายการ source pos เดิม)
+  const led = ledAll.filter((e) => e.source !== 'pos' && !(e.receipt_id && rcp.get(e.receipt_id)?.status === 'pending'))
+  const entOf = (e: Led): Entity => (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(rulesRaw, e.channel ?? 'other', e.entry_date))
+  const sourceTh: Record<string, string> = { receipt: 'รับของ/ใบเสร็จ', manual: 'ลงเอง', cash_drawer: 'เงินลิ้นชัก (ปิดกะ)', keg_sale: 'ขายถัง', import: 'บัญชีเก่า' }
+  const sorted = led.slice().sort((a, b) => (a.entry_date === b.entry_date ? (a.created_at < b.created_at ? 1 : -1) : a.entry_date < b.entry_date ? 1 : -1))
+
+  const ledgerRows: unknown[][] = [['รหัส', 'วันที่', 'ประเภท', 'หมวด', 'ผู้ขาย / รายละเอียด', 'เลขที่', 'จำนวนเงิน', 'จ่าย/รับด้วย', 'ในนาม', 'ใบเสร็จในนามห้าง', 'ใครถือเงิน', 'บันทึกโดย', 'ที่มา', 'รูปใบเสร็จ']]
+  for (const e of sorted) {
+    ledgerRows.push([e.id.slice(0, 8), e.entry_date, e.direction === 'income' ? 'รายรับ' : 'รายจ่าย', CAT_TH[e.category ?? 'other'] ?? e.category ?? '',
+      [e.vendor, e.description].filter(Boolean).join(' · '), e.doc_no ?? '', r2(Number(e.amount)),
+      e.source === 'cash_drawer' ? 'เงินสดลิ้นชัก' : CH_TH[e.channel ?? ''] ?? '', ENTITY_TH[entOf(e)], e.direction === 'expense' ? (e.invoice_to_hp ? 'ใช่' : '') : '',
+      e.channel === 'owner_cash' ? who(e.holder_id) : '', who(e.created_by), sourceTh[e.source] ?? e.source, e.receipt_id ? rcp.get(e.receipt_id)?.drive_url ?? '' : ''])
+  }
+  if (ledgerRows.length === 1) ledgerRows.push(['(ยังไม่มีรายการที่ยืนยันแล้ว)'])
+
+  const lineRows: unknown[][] = [['รหัสรายการ', 'วันที่', 'ผู้ขาย', 'เลขที่', 'สินค้า', 'จำนวน', 'หน่วย', 'ราคา/หน่วย', 'รวม', 'เข้าสต๊อก']]
+  for (const e of sorted) {
+    const ls = lines.filter((l) => l.ledger_id === e.id || (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id))
+    const seen = new Set<string>()
+    for (const l of ls.sort((a, b) => num(a.sort) - num(b.sort))) {
+      if (seen.has(String(l.id))) continue; seen.add(String(l.id))
+      lineRows.push([e.id.slice(0, 8), e.entry_date, e.vendor ?? '', e.doc_no ?? '', l.description, num(l.qty), l.unit ?? '', num(l.unit_price), num(l.amount), l.stock_event_id ? num(l.stock_qty) : ''])
+    }
+  }
+
+  // ยอดขายรายวัน (จาก POS) + เทียบใบปิดกะ
+  const cat = new Map(map.map((m) => [m.pos_key, m.category]))
+  const shiftBy = new Map<string, number>()
+  for (const c of closes) {
+    if (c.bill_total == null) continue
+    const d = new Date(new Date(c.closed_at).getTime() + 7 * 3600e3 - cutoff * 3600e3).toISOString().slice(0, 10)
+    shiftBy.set(d, (shiftBy.get(d) ?? 0) + Number(c.bill_total))
+  }
+  const days = dailyRows(bills, items, rulesRaw, (n) => cat.get(posKey(n)) ?? 'other', shiftBy)
+  const dailyTab: unknown[][] = [['วันทำการ', 'บิล', 'ยอดขายรวม', 'ส่วนลด', 'ยอดรับจริง', 'โอน/QR', 'เงินสด', 'บัตร', 'จ่ายผสม (รอแบ่ง)', 'อื่น ๆ', 'ในนามห้าง', 'ในนามอิ้ว',
+    'เบียร์', 'อาหาร', 'เครื่องดื่ม', 'อื่น ๆ (เมนู)', 'ยอดใบปิดกะ', 'ต่าง', 'เกินค่าคลาดเคลื่อน']]
+  for (const d of days) dailyTab.push([d.date, d.bills, d.gross, d.discount, d.received, d.transfer, d.cash, d.card, d.mixed, d.other, d.hp, d.iew,
+    d.beer, d.food, d.drink, d.other_cat, d.shift_total ?? '', d.diff ?? '', d.diff != null && Math.abs(d.diff) > tolerance ? 'ใช่' : ''])
+
+  // รายงานเงินสดรับ-จ่าย (แยกผู้เสียภาษี): รายวัน + รวมรายเดือน
+  const cashReport = (ent: Entity) => {
+    const rows: { d: string; item: string; inc: number; exp: number; note: string }[] = []
+    for (const d of days) {
+      const amt = ent === 'hp' ? d.hp : d.iew
+      if (amt) rows.push({ d: d.date, item: 'ขายสินค้า/บริการ (POS)', inc: amt, exp: 0, note: `${d.bills} บิล` })
+    }
+    for (const e of led) if (entOf(e) === ent) rows.push({ d: e.entry_date, item: [CAT_TH[e.category ?? 'other'] ?? '', e.vendor].filter(Boolean).join(' · '),
+      inc: e.direction === 'income' ? Number(e.amount) : 0, exp: e.direction === 'expense' ? Number(e.amount) : 0, note: e.doc_no ? `เลขที่ ${e.doc_no}` : '' })
+    rows.sort((a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : 0))
+    const out: unknown[][] = [[`รายงานเงินสดรับ-จ่าย · ${ENTITY_TH[ent]}`], ['วันที่', 'รายการ', 'รับ', 'จ่าย', 'หมายเหตุ']]
+    let month = '', inc = 0, exp = 0
+    const flush = () => { if (month) out.push([`รวม ${month}`, '', r2(inc), r2(exp), `คงเหลือ ${r2(inc - exp)}`], []) }
+    for (const r of rows) {
+      if (r.d.slice(0, 7) !== month) { flush(); month = r.d.slice(0, 7); inc = 0; exp = 0 }
+      out.push([r.d, r.item, r.inc ? r2(r.inc) : '', r.exp ? r2(r.exp) : '', r.note]); inc += r.inc; exp += r.exp
+    }
+    flush()
+    return out
+  }
+
+  // สรุปรายเดือน
+  const months = new Map<string, Record<string, number>>()
+  const mm = (k: string) => { let x = months.get(k); if (!x) months.set(k, x = {}); return x }
+  const add = (o: Record<string, number>, k: string, v: number) => { o[k] = (o[k] ?? 0) + v }
+  for (const d of days) { const o = mm(d.date.slice(0, 7)); add(o, 'sales', d.received); add(o, 'sales_hp', d.hp); add(o, 'sales_iew', d.iew); add(o, 'unsplit', d.unsplit)
+    add(o, 'transfer', d.transfer); add(o, 'cash', d.cash); add(o, 'card', d.card); add(o, 'bills', d.bills) }
+  const expCats = ['beer', 'food', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'marketing', 'repair', 'fees', 'equipment', 'other']
+  for (const e of led) {
+    const o = mm(e.entry_date.slice(0, 7)); const ent = entOf(e); const a = Number(e.amount)
+    if (e.direction === 'income') { add(o, 'oinc', a); add(o, `oinc_${ent}`, a) } else { add(o, 'exp', a); add(o, `exp_${ent}`, a); add(o, `c_${expCats.includes(e.category ?? '') ? e.category : 'other'}`, a) }
+  }
+  const monthTab: unknown[][] = [['เดือน', 'บิล', 'ยอดขาย POS', 'โอน/QR', 'เงินสด', 'บัตร', 'รายรับอื่น', 'รายจ่าย', 'กำไรขั้นต้น',
+    'ห้าง: รายรับ', 'ห้าง: รายจ่าย', 'ห้าง: คงเหลือ', 'อิ้ว: รายรับ', 'อิ้ว: รายจ่าย', 'อิ้ว: คงเหลือ', 'จ่ายผสมรอแบ่ง', ...expCats.map((c) => `จ่าย: ${CAT_TH[c]}`)]]
+  for (const [k, o] of [...months.entries()].sort((a, b) => (a[0] < b[0] ? 1 : -1))) {
+    const v = (x: string) => r2(o[x] ?? 0)
+    const incHp = v('sales_hp') + v('oinc_hp'), incIew = v('sales_iew') + v('oinc_iew')
+    monthTab.push([k, v('bills'), v('sales'), v('transfer'), v('cash'), v('card'), v('oinc'), v('exp'), r2(v('sales') + v('oinc') - v('exp')),
+      r2(incHp), v('exp_hp'), r2(incHp - v('exp_hp')), r2(incIew), v('exp_iew'), r2(incIew - v('exp_iew')), v('unsplit'), ...expCats.map((c) => v(`c_${c}`))])
+  }
+  monthTab.push([], [`อัปเดต ${nowTh()} · ยอดขายจากแท็บ POS · วันทำการตัดที่ ${String(cutoff).padStart(2, '0')}:00 · รายจ่ายในนามห้าง = ใบเสร็จออกในนามห้างหุ้นส่วน`])
+
+  await writeTab(token, sheetId, T.month, monthTab)
+  await writeTab(token, sheetId, T.daily, dailyTab)
+  await writeTab(token, sheetId, T.ledger, ledgerRows)
+  await writeTab(token, sheetId, T.lines, lineRows)
+  await writeTab(token, sheetId, T.cashHp, cashReport('hp'))
+  await writeTab(token, sheetId, T.cashIew, cashReport('iew'))
+  const now = new Date().toISOString()
+  const ids = led.map((e) => e.id)
+  for (let i = 0; i < ids.length; i += 200) await sb.from('ledger').update({ sheet_synced_at: now }).in('id', ids.slice(i, i + 200))
+  return { ledger: led.length, days: days.length, mismatch: days.filter((d) => d.diff != null && Math.abs(d.diff) > tolerance).length }
+}
+
+// ───────── Handler ─────────
+Deno.serve(async (req) => {
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
+  const url = Deno.env.get('SUPABASE_URL')!
+  const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
+  const sb = createClient(url, service, { auth: { persistSession: false } })
+  let body: { mode?: string } = {}
+  try { body = await req.json() } catch { /* cron */ }
+  const mode = ['pull', 'push', 'setup'].includes(body.mode ?? '') ? body.mode! : 'all'
+
+  const bearer = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '')
+  let allowed = bearer === service
+  const cronToken = req.headers.get('x-cron-token')
+  if (!allowed && cronToken && /^[0-9a-f-]{36}$/i.test(cronToken)) {
+    const { data: hit } = await sb.from('cron_tokens').delete().eq('token', cronToken).gt('created_at', new Date(Date.now() - 10 * 60e3).toISOString()).select('token')
+    allowed = !!hit?.length
+  }
+  if (!allowed && bearer) {
+    const { data: u } = await sb.auth.getUser(bearer)
+    if (u?.user) {
+      const { data: me } = await sb.from('profiles').select('role, active').eq('id', u.user.id).single()
+      allowed = !!me?.active && me.role === 'owner'
+    }
+  }
+  if (!allowed) return json({ error: 'forbidden' }, 403)
+  if (!Deno.env.get('GOOGLE_REFRESH_TOKEN')) return json({ error: 'google_not_connected' }, 400)
+
+  const { data: cfgRow } = await sb.from('app_settings').select('value').eq('key', 'account_sync').maybeSingle()
+  const cfg = (cfgRow?.value ?? {}) as { cutoff_hour?: number; tolerance?: number }
+  const cutoff = Number(cfg.cutoff_hour ?? 6), tolerance = Number(cfg.tolerance ?? 100)
+  let gt = '', st: (AState & { sheet_id: string }) | null = null
+  try {
+    gt = await googleToken()
+    st = await ensureSheet(gt, sb)
+    const res: Record<string, unknown> = { ok: true, mode, sheet_url: st.sheet_url }
+    if (mode === 'pull' || mode === 'all') { res.pull = await pull(gt, st.sheet_id, sb, cutoff); st.last_pull = new Date().toISOString() }
+    if (mode === 'push' || mode === 'all') { res.push = await push(gt, st.sheet_id, sb, cutoff, tolerance); st.last_push = new Date().toISOString() }
+    st.last_error = null
+    await saveState(sb, st)
+    await appendLog(gt, st.sheet_id, [nowTh(), mode, JSON.stringify({ pull: res.pull, push: res.push })])
+    return json(res)
+  } catch (e) {
+    console.error(e)
+    if (st) { st.last_error = `${nowTh()} ${String(e).slice(0, 200)}`; await saveState(sb, st) }
+    if (gt && st) { try { await appendLog(gt, st.sheet_id, [nowTh(), mode, 'ERROR ' + String(e).slice(0, 300)]) } catch { /* ignore */ } }
+    return json({ error: 'sync_failed', detail: String(e).slice(0, 300) }, 500)
+  }
+})

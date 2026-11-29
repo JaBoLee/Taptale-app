@@ -575,7 +575,15 @@
     "kept_fix_hint": "အမည်မှားလျှင် ပိုင်ရှင်ကို ရွေးပါ",
     "kept_by": "ယူသွားသူ",
     "kept_typed": "\"{{name}}\" · ပိုင်ရှင်ရွေးပါ",
-    "choose_owner": "ပိုင်ရှင်ရွေးပါ"
+    "choose_owner": "ပိုင်ရှင်ရွေးပါ",
+    "inv_hp": "ဘောင်ချာ အစုစပ်အမည်ဖြင့်",
+    "inv_hp_hint": "အမှန်ခြစ် = အစုစပ် ကုန်ကျစရိတ်",
+    "ent_hp": "အစုစပ်",
+    "ent_iew": "Iew",
+    "c_marketing": "စျေးကွက်ရှာဖွေ",
+    "c_repair": "ပြုပြင်",
+    "c_fees": "အခကြေးငွေ",
+    "c_equipment": "ပစ္စည်းကိရိယာ"
   },
   "pay": {
     "title": "လစာ",
@@ -652,7 +660,9 @@
     "r_month": "ယခုလ",
     "cash_review": "စစ်ပြီး",
     "cash_review_note": "မှတ်ချက်",
-    "cash_review_ok": "အတည်ပြု · ဖျောက်မည်"
+    "cash_review_ok": "အတည်ပြု · ဖျောက်မည်",
+    "pos_mixed": "ပေါင်းပေးချေ ခွဲရန်",
+    "pos_mismatch": "POS မကိုက်သော ရက်"
   },
   "tr": {
     "hint": "ထိုင်းဖြင့်ရိုက်ပါ — အင်္ဂလိပ်/မြန်မာ အလိုအလျောက် ဘာသာပြန်မည်",
@@ -764,5 +774,51 @@
     "s_expense": "Expense journal",
     "s_items": "Item details",
     "s_income": "Income journal"
+  },
+  "pos": {
+    "sheet": "စာရင်း Sheet",
+    "open_sheet": "Sheet ဖွင့်",
+    "how": "နေ့စဉ် {{time}} တွင် POS ရောင်းအား ဆွဲယူမည်",
+    "last_pull": "POS နောက်ဆုံး",
+    "last_push": "Sheet နောက်ဆုံး",
+    "last_error": "အမှား",
+    "run_now": "ယခု ဆွဲယူ/ပို့",
+    "running": "လုပ်ဆောင်နေ…",
+    "sync_done": "ပြီး · {{b}} / {{l}}",
+    "sync_failed": "မအောင်မြင်",
+    "mixed_title": "ပေါင်းပေးချေ ဘောင်ချာ ({{n}})",
+    "mixed_hint": "ပမာဏ ခွဲထည့်ပါ",
+    "split_sum": "စုစုပေါင်း {{n}} ဖြစ်ရမည်",
+    "ch_transfer": "လွှဲ/QR",
+    "ch_cash": "ငွေသား",
+    "ch_card": "ကတ်",
+    "ch_mixed": "ပေါင်း",
+    "ch_other": "အခြား",
+    "unmapped": "အမျိုးအစား မသတ်မှတ်ရသေး ({{n}})",
+    "category": "အမျိုးအစား",
+    "cat_beer": "ဘီယာ",
+    "cat_food": "အစားအစာ",
+    "cat_drink": "အချိုရည်",
+    "cat_other": "အခြား",
+    "daily": "နေ့စဉ် ရောင်းအား",
+    "no_data": "ဒေတာ မရှိသေး",
+    "n_bills": "{{n}} ဘောင်ချာ",
+    "day_split": "လွှဲ {{tr}} · ငွေသား {{c}} · ကတ် {{cd}}",
+    "mismatch": "မကိုက် ({{s}}) {{d}}"
+  },
+  "accset": {
+    "title": "စာရင်း Sheet နှင့် POS",
+    "body": "နေ့စဉ် တစ်ကြိမ်",
+    "time": "အချိန်",
+    "cutoff": "နေ့ဖြတ် (နာရီ)",
+    "tolerance": "ခွင့်ပြု (ဘတ်)",
+    "cutoff_hint": "{{h}}:00 မတိုင်မီ = ယခင်ည",
+    "rules": "ငွေလက်ခံသူ",
+    "rules_hint": "လမ်းကြောင်း + ရက်စွဲ",
+    "from": "{{d}} မှ",
+    "channel": "လမ်းကြောင်း",
+    "from_date": "စတင်",
+    "entity": "အမည်",
+    "add_rule": "+ စည်းမျဉ်း"
   }
 }

@@ -575,7 +575,15 @@
     "kept_fix_hint": "Wrong name? Pick the owner who really took the cash; the owner cash balance updates",
     "kept_by": "Taken by",
     "kept_typed": "\"{{name}}\" (typed) · choose owner",
-    "choose_owner": "Choose owner"
+    "choose_owner": "Choose owner",
+    "inv_hp": "Receipt issued to the partnership",
+    "inv_hp_hint": "Ticked = partnership expense · unticked = Iew's expense (no receipt or receipt in a personal name)",
+    "ent_hp": "Partnership",
+    "ent_iew": "Iew",
+    "c_marketing": "Marketing",
+    "c_repair": "Repairs",
+    "c_fees": "Fees",
+    "c_equipment": "Equipment"
   },
   "pay": {
     "title": "Payroll",
@@ -652,7 +660,9 @@
     "r_month": "This month",
     "cash_review": "Checked",
     "cash_review_note": "Note (optional), e.g. owner added change",
-    "cash_review_ok": "Confirm · hide this item"
+    "cash_review_ok": "Confirm · hide this item",
+    "pos_mixed": "Mixed-payment bills to split",
+    "pos_mismatch": "Days where POS ≠ shift close (7 days)"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
@@ -764,5 +774,51 @@
     "s_expense": "Expense journal",
     "s_items": "Item details",
     "s_income": "Income journal"
+  },
+  "pos": {
+    "sheet": "Accounts sheet",
+    "open_sheet": "Open sheet",
+    "how": "Iew (Claude) pastes POS data into the \"POS บิล\" and \"POS สินค้า\" tabs · every day at {{time}} the app pulls sales and sends confirmed entries to the sheet",
+    "last_pull": "Last POS pull",
+    "last_push": "Last sheet update",
+    "last_error": "Last error",
+    "run_now": "Pull POS + update sheet now",
+    "running": "Working…",
+    "sync_done": "Done · {{b}} POS bills · {{l}} entries",
+    "sync_failed": "Failed, try again or tell Claude",
+    "mixed_title": "Mixed-payment bills to split ({{n}})",
+    "mixed_hint": "The POS does not say how much was paid each way. Enter each amount so they add up to the bill total",
+    "split_sum": "The amounts must add up to {{n}}",
+    "ch_transfer": "Transfer/QR",
+    "ch_cash": "Cash",
+    "ch_card": "Card",
+    "ch_mixed": "Mixed",
+    "ch_other": "Other",
+    "unmapped": "New menu items without a category ({{n}})",
+    "category": "Category",
+    "cat_beer": "Beer",
+    "cat_food": "Food",
+    "cat_drink": "Drinks",
+    "cat_other": "Other",
+    "daily": "Daily sales (POS · business day)",
+    "no_data": "No POS data this month yet",
+    "n_bills": "{{n}} bills",
+    "day_split": "Transfer {{tr}} · cash {{c}} · card {{cd}}",
+    "mismatch": "Does not match shift close ({{s}}), diff {{d}}"
+  },
+  "accset": {
+    "title": "Accounts sheet and POS sales",
+    "body": "Once a day at this time the app pulls POS sales and sends confirmed entries to the \"Tap&Tale บัญชี\" sheet",
+    "time": "Sync time",
+    "cutoff": "Business day starts (hour)",
+    "tolerance": "Tolerance (baht)",
+    "cutoff_hint": "Bills before {{h}}:00 count for the previous night",
+    "rules": "Money received in the name of",
+    "rules_hint": "Payment channel + start date → partnership / Iew (the latest started rule wins)",
+    "from": "from {{d}}",
+    "channel": "Channel",
+    "from_date": "Starts",
+    "entity": "In the name of",
+    "add_rule": "+ Add rule"
   }
 }

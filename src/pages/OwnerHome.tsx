@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers } from '../lib/db'
 import { Card, Page, Pill, Row } from '../components/ui'
+import { loadPosMonth } from '../components/PosTab'
 
 interface Close { id: string; profile_id: string; work_date: string; shift_code: string | null; bill_count: number | null; bill_total: number | null; cash_open: number; cash_close: number; closed_at: string; cash_reviewed_at?: string | null }
 interface Move { direction: 'in' | 'out'; amount: number; reason: string; created_at: string }
@@ -13,7 +14,7 @@ export default function OwnerHome() {
   const { t } = useTranslation()
   const [issues, setIssues] = useState<Issue[]>([])
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
-  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0 })
+  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0 })
   const [names, setNames] = useState<Record<string, string>>({})
   const [fixes, setFixes] = useState<PayFix[]>([])
   const [range, setRange] = useState(() => ({ from: ymd(), to: ymd() }))
@@ -75,7 +76,17 @@ export default function OwnerHome() {
       const last: Record<string, { kind: string; at: string }> = {}
       for (const a of (att as { profile_id: string; kind: string; at: string }[]) ?? []) last[a.profile_id] = a
       setInside(Object.entries(last).filter(([, v]) => v.kind === 'in').map(([id, v]) => ({ name: nm[id] ?? '–', at: v.at })))
-      setCounts({ receipts: r.count ?? 0, leaves: l.count ?? 0, pending: p.count ?? 0 })
+      setCounts((c) => ({ ...c, receipts: r.count ?? 0, leaves: l.count ?? 0, pending: p.count ?? 0 }))
+      // ยอด POS: บิลจ่ายผสมที่ยังไม่แบ่ง + วันที่ไม่ตรงใบปิดกะ (7 วันล่าสุด) — ถ้ายังไม่ได้รัน 0017 ก็ข้ามไป
+      try {
+        const from = addDays(ymd(), -7)
+        const [{ count: mx }, pm] = await Promise.all([
+          sb.from('pos_bills').select('receipt_no', { count: 'exact', head: true }).eq('pay_kind', 'mixed').is('split', null),
+          loadPosMonth(from, addDays(ymd(), 1)),
+        ])
+        const tolP = Number(pm.cfg.tolerance ?? 100)
+        setCounts((c) => ({ ...c, mixed: mx ?? 0, mismatch: pm.days.filter((d) => d.diff != null && Math.abs(d.diff) > tolP).length }))
+      } catch { /* ignore */ }
     })()
   }, [])
 
@@ -113,12 +124,14 @@ export default function OwnerHome() {
           <span className="truncate text-xs">{inside.map((x) => x.name).join(', ') || t('owner.nobody')}</span>
         </div>
       </div>
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0) && (
+      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0) && (
         <Card tone="warn">
           <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
           {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
           {counts.leaves > 0 && <Link to="/team" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_leaves', { n: counts.leaves })}</span><b>›</b></Link>}
           {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
+          {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}
+          {counts.mismatch > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mismatch')} ({counts.mismatch})</span><b>›</b></Link>}
         </Card>
       )}
 

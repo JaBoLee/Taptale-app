@@ -4,6 +4,7 @@ import { sb, loadSettings, loadShiftTypes, type Settings as S, type ShiftType } 
 import { Button, Card, Field, Loading, Msg, Page, Row, inputCls } from '../components/ui'
 import { backupNow } from '../lib/gsync'
 import HolidayManager from '../components/HolidayManager'
+import AccountSettings from '../components/AccountSettings'
 
 const num = (v: string) => (v.trim() === '' ? 0 : Number(v))
 
@@ -116,6 +117,7 @@ export default function Settings() {
           setGBusy(false)
         }}>{gBusy ? t('gs.working') : t('gs.now')}</Button>
       </Card>
+      <AccountSettings />
       <HolidayManager />
     </Page>
   )
