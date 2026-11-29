@@ -862,6 +862,7 @@
     "g_net": "Monthly balance",
     "g_cum": "Running balance",
     "g_month": "Month",
-    "g_total": "Balance, all months shown"
+    "g_total": "Balance, all months shown",
+    "daily_last": "Showing the last {{n}} days of the range ({{a}} – {{b}}) · totals above cover the whole range"
   }
 }

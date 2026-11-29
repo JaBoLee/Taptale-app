@@ -35,7 +35,7 @@ export const fmtNum = (n: number | null | undefined, digits = 2) =>
   n == null || Number.isNaN(n) ? '–' : Number(n).toLocaleString('en-US', { maximumFractionDigits: digits })
 
 export const fmtMoney = (n: number | null | undefined) =>
-  n == null || Number.isNaN(n) ? '–' : '฿' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+  n == null || Number.isNaN(n) ? '–' : '฿' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) // หลักบัญชี: ทศนิยม 2 ตำแหน่งเสมอ
 
 export const fmtDate = (d: string | Date | null | undefined) =>
   d ? new Date(d).toLocaleDateString(locale(), { timeZone: TZ, day: 'numeric', month: 'short' }) : '–'

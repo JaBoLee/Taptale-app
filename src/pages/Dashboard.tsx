@@ -58,6 +58,7 @@ function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
   return { sales, bills, expense, otherInc, profit: sales + otherInc - expense, avg: bills ? sales / bills : 0, led }
 }
 
+const DAILY_MAX = 31
 const kfmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : `${Math.round(v)}`)
 
 /** การเติบโตรายเดือน 12 เดือนล่าสุด: รายรับ / รายจ่าย (แท่ง) + คงเหลือ (เส้น รายเดือนหรือสะสม) */
@@ -128,15 +129,15 @@ function Growth({ view }: { view: View }) {
         <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-amber align-middle" />{t('dash.g_expense')}</span>
         <span><i className="mr-1 inline-block h-0.5 w-3 bg-ink align-middle" />{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
       </div>
-      <div className="grid grid-cols-[52px_1fr_1fr_1fr] gap-x-2 gap-y-1 text-xs">
+      <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-[11px] leading-tight">
         <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
         {rows.map((r, i) => {
           const p = i ? pct(r.inc, rows[i - 1].inc) : null
           const v = mode === 'cum' ? r.cum : r.net
           return (
             <div key={r.m} className="contents">
-              <span>{mon(r.m)} {r.m.slice(2, 4)}</span>
-              <span className="text-right">{fmtMoney(r.inc)}{p != null && <span className={`ml-1 text-[10px] font-bold ${p >= 0 ? 'text-ok' : 'text-bad'}`}>{p >= 0 ? '▲' : '▼'}{Math.abs(p)}%</span>}</span>
+              <span className="whitespace-nowrap">{mon(r.m)} {r.m.slice(2, 4)}</span>
+              <span className="text-right">{fmtMoney(r.inc)}{p != null && <span className={`block text-[10px] font-bold ${p >= 0 ? 'text-ok' : 'text-bad'}`}>{p >= 0 ? '▲' : '▼'}{Math.abs(p)}%</span>}</span>
               <span className="text-right">{fmtMoney(r.exp)}</span>
               <b className={`text-right ${v < 0 ? 'text-bad' : ''}`}>{fmtMoney(v)}</b>
             </div>
@@ -178,7 +179,8 @@ export default function Dashboard() {
   const chart = useMemo(() => {
     if (!cur) return []
     const out: { date: string; v: number; prov: boolean }[] = []
-    for (let d = range.from; d <= range.to; d = addDays(d, 1)) {
+    const start = range.from < addDays(range.to, -(DAILY_MAX - 1)) ? addDays(range.to, -(DAILY_MAX - 1)) : range.from // กราฟรายวันไม่เกิน 31 วันล่าสุด
+    for (let d = start; d <= range.to; d = addDays(d, 1)) {
       const day = cur.pos.days.find((x) => x.date === d)
       const pv = cur.prov.get(d)
       out.push({ date: d, v: day ? (view === 'all' ? day.received : view === 'hp' ? day.hp : day.iew) : pv && view === 'all' ? pv.total : 0, prov: !day && !!pv })
@@ -248,18 +250,19 @@ export default function Dashboard() {
           <Card>
             <span className="text-[13px] font-semibold">{t('dash.daily')}</span>
             {chart.length > 1 ? (
-              <div className="relative flex h-36 items-end gap-[3px] pb-5" role="img" aria-label={t('dash.daily')}>
+              <div className="relative flex h-36 min-w-0 items-end gap-[3px] overflow-hidden pb-5" role="img" aria-label={t('dash.daily')}>
                 <div className="absolute inset-x-0 border-t-[1.5px] border-dashed border-amberink" style={{ bottom: `calc(${(avg / max) * 100}% * 0.86 + 20px)` }}>
                   <span className="absolute -top-4 right-0 text-[10px] font-bold text-amberink">{t('dash.avg')} {fmtMoney(avg)}</span>
                 </div>
                 {chart.map((c, i) => (
-                  <div key={c.date} className="relative flex h-full flex-1 flex-col items-center justify-end" title={`${fmtDate(c.date)} ${fmtMoney(c.v)}`}>
+                  <div key={c.date} className="relative flex h-full min-w-0 flex-1 flex-col items-center justify-end" title={`${fmtDate(c.date)} ${fmtMoney(c.v)}`}>
                     <div className={`w-full rounded-t ${c.prov ? 'bg-amber' : i === chart.length - 1 ? 'bg-teal' : 'bg-tealbg'}`} style={{ height: `${(c.v / max) * 86}%`, minHeight: c.v ? 2 : 0 }} />
                     {(chart.length <= 14 || i % Math.ceil(chart.length / 10) === 0) && <span className="absolute -bottom-4 text-[9px] text-muted">{Number(c.date.slice(8))}</span>}
                   </div>
                 ))}
               </div>
             ) : <Row><span>{fmtDate(range.from)}</span><b>{fmtMoney(chart[0]?.v ?? 0)}</b></Row>}
+            {dayCount(range.from, range.to) > DAILY_MAX && <span className="text-[11px] text-muted">{t('dash.daily_last', { n: DAILY_MAX, a: fmtDate(chart[0]?.date), b: fmtDate(range.to) })}</span>}
             {chart.some((c) => c.prov) && <span className="text-[11px] text-muted"><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-amber" />{t('dash.prov_legend')}</span>}
           </Card>
 
@@ -278,7 +281,7 @@ export default function Dashboard() {
             <Card>
               <span className="text-[13px] font-semibold">{t('dash.by_cat')}</span>
               {cats.filter((c) => c[1] > 0).map(([k, v]) => (
-                <div key={k} className="grid grid-cols-[84px_1fr_88px] items-center gap-2 text-sm">
+                <div key={k} className="grid grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-2 text-sm">
                   <span>{t(`pos.cat_${k}`)}</span><div className="h-2.5 rounded bg-sand"><div className="h-2.5 rounded bg-teal" style={{ width: `${(v / catTotal) * 100}%` }} /></div><b className="text-right">{fmtMoney(v)}</b>
                 </div>
               ))}
@@ -288,7 +291,7 @@ export default function Dashboard() {
           <Card>
             <span className="text-[13px] font-semibold">{t('dash.expense_cat')}</span>
             {expCats.length === 0 ? <Empty>{t('common.none')}</Empty> : expCats.map(([k, v]) => (
-              <div key={k} className="grid grid-cols-[96px_1fr_88px] items-center gap-2 text-sm">
+              <div key={k} className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-2 text-sm">
                 <span className="truncate">{t(`acct.c_${k}`)}</span><div className="h-2.5 rounded bg-sand"><div className="h-2.5 rounded bg-amber" style={{ width: `${(v / expCats[0][1]) * 100}%` }} /></div><b className="text-right">{fmtMoney(v)}</b>
               </div>
             ))}
