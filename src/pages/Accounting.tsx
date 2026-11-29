@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
-import { Button, Card, Empty, Field, Msg, Page, Pill, Row, Seg, inputCls } from '../components/ui'
+import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | null
@@ -134,7 +134,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       )}
       {r.kind === 'goods' && <span className="rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-xs font-semibold text-tealink">✓ {t('acct.goods_by_staff')}</span>}
       {linked !== undefined && linked?.source !== 'cash_drawer' && <PaidBy channel={f.channel} holder={f.holder} owners={owners} onChange={(c, h) => setF({ ...f, channel: c, holder: h })} />}
-      {linked?.source === 'cash_drawer' && <Pill tone="ok">{t('acct.from_drawer')}</Pill>}
+      {linked?.source === 'cash_drawer' && <span className="w-fit rounded-xl bg-tealbg px-3 py-1.5 text-xs font-bold text-tealink">{t('acct.from_drawer')}</span>}
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.has_tax_invoice} onChange={(e) => setF({ ...f, has_tax_invoice: e.target.checked })} />{t('acct.tax_invoice')}
       </label>
@@ -561,7 +561,7 @@ export default function Accounting() {
           )
         })}
       </Card>
-      <Pill>{t('acct.drive_note')}</Pill>
+      <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
     </Page>
   )
 }
