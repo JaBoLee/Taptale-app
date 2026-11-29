@@ -14,7 +14,7 @@ export default function OwnerHome() {
   const { t } = useTranslation()
   const [issues, setIssues] = useState<Issue[]>([])
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
-  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0 })
+  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0 })
   const [names, setNames] = useState<Record<string, string>>({})
   const [fixes, setFixes] = useState<PayFix[]>([])
   const [range, setRange] = useState(() => ({ from: ymd(), to: ymd() }))
@@ -85,7 +85,16 @@ export default function OwnerHome() {
           loadPosMonth(from, addDays(ymd(), 1)),
         ])
         const tolP = Number(pm.cfg.tolerance ?? 100)
-        setCounts((c) => ({ ...c, mixed: mx ?? 0, mismatch: pm.days.filter((d) => d.diff != null && Math.abs(d.diff) > tolP).length }))
+        // บิลกดวิธีชำระผิดที่ยังจับคู่ไม่ได้ (เฉพาะวันที่มีข้อมูล POS แล้ว)
+        const { data: of } = await sb.from('payment_fixes').select('work_date').is('applied_at', null).gte('work_date', addDays(ymd(), -60))
+        const fd = [...new Set(((of as { work_date: string }[] | null) ?? []).map((f) => f.work_date))]
+        let fixes = 0
+        if (fd.length) {
+          const { data: pb } = await sb.from('pos_bills').select('business_date').in('business_date', fd.flatMap((d) => [addDays(d, -1), d, addDays(d, 1)]))
+          const have = new Set(((pb as { business_date: string }[] | null) ?? []).map((b) => b.business_date))
+          fixes = ((of as { work_date: string }[]) ?? []).filter((f) => [-1, 0, 1].some((k) => have.has(addDays(f.work_date, k)))).length
+        }
+        setCounts((c) => ({ ...c, fixes, mixed: mx ?? 0, mismatch: pm.days.filter((d) => d.diff != null && Math.abs(d.diff) > tolP).length }))
       } catch { /* ignore */ }
     })()
   }, [])
@@ -124,13 +133,14 @@ export default function OwnerHome() {
           <span className="truncate text-xs">{inside.map((x) => x.name).join(', ') || t('owner.nobody')}</span>
         </div>
       </div>
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0) && (
+      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0) && (
         <Card tone="warn">
           <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
           {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
           {counts.leaves > 0 && <Link to="/team" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_leaves', { n: counts.leaves })}</span><b>›</b></Link>}
           {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
           {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}
+          {counts.fixes > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_fixes')} ({counts.fixes})</span><b>›</b></Link>}
           {counts.mismatch > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mismatch')} ({counts.mismatch})</span><b>›</b></Link>}
         </Card>
       )}

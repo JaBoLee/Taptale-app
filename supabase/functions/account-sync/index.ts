@@ -5,8 +5,8 @@
 // secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive.file)
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import {
-  CAT_TH, CH_TH, ENTITY_TH, POS_BILL_HEAD, POS_ITEM_HEAD, billParts, dailyRows, entityFor, num, parseBills, parseItems, posKey, r2,
-  type Entity, type PosBill, type PosItem, type Rule,
+  CAT_TH, CH_TH, ENTITY_TH, POS_BILL_HEAD, POS_ITEM_HEAD, billParts, dailyRows, entityFor, fixCandidates, fixSplit, num, parseBills, parseItems, posKey, r2,
+  type Entity, type PayFix, type PosBill, type PosItem, type Rule,
 } from './logic.ts'
 
 const cors = {
@@ -142,7 +142,31 @@ async function pull(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
   // ชื่อเมนูใหม่ที่ยังไม่จัดหมวด → ใส่ไว้เป็น "อื่น ๆ" ให้บอสจัดในแอป
   const keys = [...new Set(items.map((i) => posKey(i.name)).filter(Boolean))]
   if (keys.length) await sb.from('pos_menu_map').upsert(keys.map((k) => ({ pos_key: k })), { onConflict: 'pos_key', ignoreDuplicates: true })
-  return { bills: bills.length, items: items.length, mixed: bills.filter((b) => b.pay_kind === 'mixed').length }
+  const fixed = await applyFixes(sb)
+  return { bills: bills.length, items: items.length, mixed: bills.filter((b) => b.pay_kind === 'mixed').length, fixed }
+}
+
+/** บิลที่กดวิธีชำระผิด: จับคู่เองเมื่อพนักงานใส่เลขบิลและเจอบิลเดียว · ที่เหลือรอเจ้าของเลือกในแอป */
+async function applyFixes(sb: SupabaseClient) {
+  const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual').is('applied_at', null).not('bill_no', 'is', null)
+  const fixes = (fx as PayFix[] | null) ?? []
+  if (!fixes.length) return 0
+  const dates = fixes.map((f) => f.work_date).sort()
+  const d0 = new Date(Date.parse(dates[0]) - 864e5).toISOString().slice(0, 10), d1 = new Date(Date.parse(dates[dates.length - 1]) + 864e5).toISOString().slice(0, 10)
+  const { data: bl } = await sb.from('pos_bills').select('receipt_no, order_no, business_date, received, pay_kind, split').gte('business_date', d0).lte('business_date', d1)
+  const bills = ((bl as (PosBill & { split: Record<string, number> | null })[] | null) ?? []).map((b) => ({ ...b, received: Number(b.received) }))
+  let n = 0
+  for (const f of fixes) {
+    const c = fixCandidates(f, bills)
+    if (c.length !== 1) continue
+    const split = fixSplit(f, c[0])
+    const { error } = await sb.from('pos_bills').update({ split }).eq('receipt_no', c[0].receipt_no).is('split', null)
+    if (error) continue
+    c[0].split = split
+    await sb.from('payment_fixes').update({ receipt_no: c[0].receipt_no, applied_at: new Date().toISOString(), applied_by: 'auto' }).eq('id', f.id)
+    n++
+  }
+  return n
 }
 
 interface Led {

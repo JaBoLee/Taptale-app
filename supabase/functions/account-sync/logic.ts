@@ -154,3 +154,25 @@ export function dailyRows(bills: (PosBill & { split?: Record<string, number> | n
   }
   return [...days.values()].sort((a, b) => (a.date < b.date ? 1 : -1))
 }
+
+// ───────── บิลที่พนักงานกดวิธีชำระผิดใน POS (payment_fixes) ─────────
+export type FixPay = 'cash' | 'qr' | 'card'
+export interface PayFix { id: string; work_date: string; bill_no: string | null; amount: number; recorded_as: FixPay; actual: FixPay; receipt_no?: string | null; applied_at?: string | null }
+export const fixKind = (p: FixPay): 'transfer' | 'cash' | 'card' => (p === 'qr' ? 'transfer' : p)
+const digits = (s: string | null | undefined) => String(s ?? '').replace(/\D/g, '')
+
+/** บิล POS ที่น่าจะเป็นบิลที่กดผิด: วันทำการ ±1 วัน · ยังไม่ถูกแบ่ง/แก้ · ช่องทางตรงกับที่กดผิด · ยอดพอ · เลขบิลตรง (ถ้าพนักงานใส่) */
+export function fixCandidates<B extends { receipt_no: string; order_no: string | null; business_date: string; received: number; pay_kind: PayKind; split?: Record<string, number> | null }>(f: PayFix, bills: B[]): B[] {
+  const rec = fixKind(f.recorded_as)
+  const no = digits(f.bill_no)
+  return bills.filter((b) => Math.abs(Date.parse(b.business_date) - Date.parse(f.work_date)) <= 864e5 && !(b.split && Object.keys(b.split).length)
+    && b.pay_kind === rec && Number(b.received) + 0.005 >= Number(f.amount)
+    && (!no || digits(b.receipt_no).endsWith(no) || digits(b.order_no).endsWith(no)))
+}
+
+/** ยอดของบิลหลังแก้: ทั้งบิล → ช่องทางจริง · บางส่วน → แบ่งเป็นช่องทางที่กด + ช่องทางจริง */
+export function fixSplit(f: PayFix, b: { received: number }): Record<string, number> {
+  const act = fixKind(f.actual), rec = fixKind(f.recorded_as)
+  const rest = r2(Number(b.received) - Number(f.amount))
+  return rest > 0.004 ? { [rec]: rest, [act]: r2(Number(f.amount)) } : { [act]: r2(Number(b.received)) }
+}

@@ -668,7 +668,8 @@
     "cash_review_ok": "Confirm · hide this item",
     "pos_mixed": "Mixed-payment bills to split",
     "pos_mismatch": "Days where POS ≠ shift close (7 days)",
-    "l_dash": "Dashboard"
+    "l_dash": "Dashboard",
+    "pos_fixes": "Wrong-payment bills to match"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
@@ -810,7 +811,15 @@
     "no_data": "No POS data this month yet",
     "n_bills": "{{n}} bills",
     "day_split": "Transfer {{tr}} · cash {{c}} · card {{cd}}",
-    "mismatch": "Does not match shift close ({{s}}), diff {{d}}"
+    "mismatch": "Does not match shift close ({{s}}), diff {{d}}",
+    "fix_title": "Bills keyed with the wrong payment ({{n}} to match)",
+    "fix_hint": "From shift closes · matched to the POS bill automatically when staff gave a bill number; pick the rest yourself. The amount moves to the real payment channel (affects partnership/Iew split)",
+    "fix_done": "Bill #{{r}} corrected",
+    "fix_wait": "Waiting for POS data for this day",
+    "fix_none": "No matching POS bill (channel/amount/bill no.) — check the bill number with staff",
+    "fix_pick": "Pick POS bill",
+    "fix_change": "Change to another bill",
+    "fix_apply": "Fix this bill"
   },
   "accset": {
     "title": "Accounts sheet and POS sales",

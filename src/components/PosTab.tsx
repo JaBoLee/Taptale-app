@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { sb, fmtMoney, fmtDate, fmtDateTime } from '../lib/db'
+import { sb, addDays, fmtMoney, fmtDate, fmtDateTime } from '../lib/db'
 import { Button, Card, Empty, Field, Msg, Row, inputCls } from './ui'
-import { dailyRows, posKey, type PosBill, type PosItem, type Rule } from '../../supabase/functions/account-sync/logic'
+import { dailyRows, fixCandidates, fixSplit, posKey, type PayFix, type PosBill, type PosItem, type Rule } from '../../supabase/functions/account-sync/logic'
 
 type Bill = PosBill & { split: Record<string, number> | null }
 interface SheetState { sheet_url?: string; last_pull?: string; last_push?: string; last_error?: string | null }
@@ -56,12 +56,16 @@ export function PosTab({ month }: { month: string }) {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [split, setSplit] = useState<Record<string, { transfer: string; cash: string; card: string }>>({})
+  const [fixes, setFixes] = useState<PayFix[]>([])
+  const [pick, setPick] = useState<Record<string, string>>({})
 
   const load = useCallback(async () => {
     const { from, to } = monthBounds(month)
     const [{ data: s }, d] = await Promise.all([sb.from('app_settings').select('value').eq('key', 'account_sheet').maybeSingle(), loadPosMonth(from, to)])
     setSt(((s as { value: SheetState } | null)?.value ?? {}) as SheetState)
     setData(d)
+    const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual, receipt_no, applied_at').gte('work_date', from).lt('work_date', to).order('work_date')
+    setFixes(((fx as PayFix[] | null) ?? []).map((f) => ({ ...f, amount: Number(f.amount) })))
   }, [month])
   useEffect(() => { load() }, [load])
 
@@ -86,6 +90,20 @@ export function PosTab({ month }: { month: string }) {
     setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('common.saved') })
     if (!error) load()
   }
+  // บิลกดวิธีชำระผิด: เลือกบิล POS แล้วแก้ช่องทาง (ถ้าเคยผูกบิลอื่น ล้างบิลเดิมก่อน)
+  const applyFix = async (f: PayFix) => {
+    const rno = pick[f.id]
+    const b = (data?.bills ?? []).find((x) => x.receipt_no === rno)
+    if (!b) return
+    if (f.receipt_no && f.receipt_no !== rno) await sb.from('pos_bills').update({ split: null }).eq('receipt_no', f.receipt_no)
+    const { error } = await sb.from('pos_bills').update({ split: fixSplit(f, { received: Number(b.received) }) }).eq('receipt_no', rno)
+    if (!error) await sb.from('payment_fixes').update({ receipt_no: rno, applied_at: new Date().toISOString(), applied_by: 'owner' }).eq('id', f.id)
+    setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('common.saved') })
+    load()
+  }
+  const posDates = useMemo(() => new Set((data?.bills ?? []).map((b) => b.business_date)), [data])
+  const fixCard = fixes.filter((f) => !f.applied_at || f.receipt_no)
+
   const setCat = async (key: string, category: string) => {
     await sb.from('pos_menu_map').update({ category }).eq('pos_key', key)
     load()
@@ -120,6 +138,37 @@ export function PosTab({ month }: { month: string }) {
                   <Field label={t('pos.ch_card')}><input className={inputCls} inputMode="decimal" value={v.card} onChange={(e) => set('card', e.target.value)} /></Field>
                 </div>
                 <Button small onClick={() => saveSplit(b)}>{t('common.save')}</Button>
+              </div>
+            )
+          })}
+        </Card>
+      )}
+
+      {fixCard.length > 0 && (
+        <Card>
+          <span className="text-[15px] font-semibold">{t('pos.fix_title', { n: fixes.filter((f) => !f.applied_at).length })}</span>
+          <span className="text-xs text-muted">{t('pos.fix_hint')}</span>
+          {fixCard.map((f) => {
+            const bills = (data?.bills ?? []).map((b) => ({ ...b, received: Number(b.received) }))
+            const cands = fixCandidates({ ...f, bill_no: f.applied_at ? null : f.bill_no }, bills.filter((b) => !f.receipt_no || b.receipt_no !== f.receipt_no))
+            const hasPos = [-1, 0, 1].some((k) => posDates.has(addDays(f.work_date, k)))
+            return (
+              <div key={f.id} className="flex flex-col gap-1.5 rounded-xl bg-paper p-2.5">
+                <Row><span className="text-sm">{fmtDate(f.work_date)}{f.bill_no ? ` · #${f.bill_no}` : ''}</span><b>{fmtMoney(f.amount)}</b></Row>
+                <span className="text-xs">{t('fix.was', { p: t(`fix.p_${f.recorded_as}`) })} → <b>{t('fix.real', { p: t(`fix.p_${f.actual}`) })}</b></span>
+                {f.applied_at && <span className="text-xs font-semibold text-ok">✓ {t('pos.fix_done', { r: (f.receipt_no ?? '').slice(-6) })}</span>}
+                {!f.applied_at && !hasPos && <span className="text-xs text-muted">{t('pos.fix_wait')}</span>}
+                {(hasPos && (!f.applied_at || cands.length > 0)) && (cands.length === 0
+                  ? !f.applied_at && <span className="text-xs text-warn">{t('pos.fix_none')}</span>
+                  : (
+                    <div className="flex gap-2">
+                      <select className={`${inputCls} min-w-0 flex-1`} aria-label={t('pos.fix_pick')} value={pick[f.id] ?? ''} onChange={(e) => setPick({ ...pick, [f.id]: e.target.value })}>
+                        <option value="">{f.applied_at ? t('pos.fix_change') : t('pos.fix_pick')}</option>
+                        {cands.map((b) => <option key={b.receipt_no} value={b.receipt_no}>{fmtDateTime(b.sold_at)} · #{b.receipt_no.slice(-6)} · {fmtMoney(b.received)}</option>)}
+                      </select>
+                      <Button small disabled={!pick[f.id]} onClick={() => applyFix(f)}>{t('pos.fix_apply')}</Button>
+                    </div>
+                  ))}
               </div>
             )
           })}
