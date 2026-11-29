@@ -863,6 +863,9 @@
     "g_cum": "Running balance",
     "g_month": "Month",
     "g_total": "Balance, all months shown",
-    "daily_last": "Showing the last {{n}} days of the range ({{a}} – {{b}}) · totals above cover the whole range"
+    "daily_last": "Showing the last {{n}} days of the range ({{a}} – {{b}}) · totals above cover the whole range",
+    "g_first": "First month, nothing to compare",
+    "g_pct_note": "±% = income vs previous month · ● = first month, nothing to compare",
+    "g_baht": "Amounts in baht"
   }
 }

@@ -59,6 +59,7 @@ function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
 }
 
 const DAILY_MAX = 31
+const f2 = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) // ตาราง: ไม่ใส่ ฿ ให้ทศนิยมตรงกัน
 const kfmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : `${Math.round(v)}`)
 
 /** การเติบโตรายเดือน 12 เดือนล่าสุด: รายรับ / รายจ่าย (แท่ง) + คงเหลือ (เส้น รายเดือนหรือสะสม) */
@@ -129,22 +130,26 @@ function Growth({ view }: { view: View }) {
         <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-amber align-middle" />{t('dash.g_expense')}</span>
         <span><i className="mr-1 inline-block h-0.5 w-3 bg-ink align-middle" />{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
       </div>
-      <div className="grid grid-cols-[44px_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] gap-x-2 gap-y-1.5 text-[11px] leading-tight">
-        <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
+      <div className="grid grid-cols-[38px_minmax(0,1fr)_34px_minmax(0,1fr)_minmax(0,1fr)] gap-x-1.5 gap-y-1.5 text-[11px] leading-tight tabular-nums">
+        <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">±%</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
         {rows.map((r, i) => {
           const p = i ? pct(r.inc, rows[i - 1].inc) : null
           const v = mode === 'cum' ? r.cum : r.net
           return (
             <div key={r.m} className="contents">
               <span className="whitespace-nowrap">{mon(r.m)} {r.m.slice(2, 4)}</span>
-              <span className="text-right">{fmtMoney(r.inc)}{p != null && <span className={`block text-[10px] font-bold ${p >= 0 ? 'text-ok' : 'text-bad'}`}>{p >= 0 ? '▲' : '▼'}{Math.abs(p)}%</span>}</span>
-              <span className="text-right">{fmtMoney(r.exp)}</span>
-              <b className={`text-right ${v < 0 ? 'text-bad' : ''}`}>{fmtMoney(v)}</b>
+              <span className="text-right">{f2(r.inc)}</span>
+              {p == null
+                ? <span className="text-right text-muted" title={t('dash.g_first')}>●</span>
+                : <span className={`text-right text-[10px] font-bold ${p >= 0 ? 'text-ok' : 'text-bad'}`}>{p >= 0 ? '▲' : '▼'}{Math.abs(p)}%</span>}
+              <span className="text-right">{f2(r.exp)}</span>
+              <b className={`text-right ${v < 0 ? 'text-bad' : ''}`}>{f2(v)}</b>
             </div>
           )
         })}
       </div>
-      <Row><span className="text-sm">{t('dash.g_total')}</span><b className={totalInc - totalExp < 0 ? 'text-bad' : 'text-ok'}>{fmtMoney(totalInc - totalExp)}</b></Row>
+      <span className="text-[11px] text-muted">{t('dash.g_pct_note')} · {t('dash.g_baht')}</span>
+      <Row><span className="text-sm">{t('dash.g_total')}</span><b className={`tabular-nums ${totalInc - totalExp < 0 ? 'text-bad' : 'text-ok'}`} >{fmtMoney(totalInc - totalExp)}</b></Row>
     </Card>
   )
 }
@@ -281,7 +286,7 @@ export default function Dashboard() {
             <Card>
               <span className="text-[13px] font-semibold">{t('dash.by_cat')}</span>
               {cats.filter((c) => c[1] > 0).map(([k, v]) => (
-                <div key={k} className="grid grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-2 text-sm">
+                <div key={k} className="grid grid-cols-[84px_minmax(0,1fr)_auto] items-center gap-2 text-sm tabular-nums">
                   <span>{t(`pos.cat_${k}`)}</span><div className="h-2.5 rounded bg-sand"><div className="h-2.5 rounded bg-teal" style={{ width: `${(v / catTotal) * 100}%` }} /></div><b className="text-right">{fmtMoney(v)}</b>
                 </div>
               ))}
@@ -291,7 +296,7 @@ export default function Dashboard() {
           <Card>
             <span className="text-[13px] font-semibold">{t('dash.expense_cat')}</span>
             {expCats.length === 0 ? <Empty>{t('common.none')}</Empty> : expCats.map(([k, v]) => (
-              <div key={k} className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-2 text-sm">
+              <div key={k} className="grid grid-cols-[88px_minmax(0,1fr)_auto] items-center gap-2 text-sm tabular-nums">
                 <span className="truncate">{t(`acct.c_${k}`)}</span><div className="h-2.5 rounded bg-sand"><div className="h-2.5 rounded bg-amber" style={{ width: `${(v / expCats[0][1]) * 100}%` }} /></div><b className="text-right">{fmtMoney(v)}</b>
               </div>
             ))}
