@@ -148,7 +148,7 @@ async function pull(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
 interface Led {
   id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; category: string | null; vendor: string | null; description: string | null
   doc_no: string | null; source: string; receipt_id: string | null; cash_movement_id: string | null; channel: string | null; holder_id: string | null
-  invoice_to_hp: boolean; created_by: string | null; created_at: string
+  invoice_to_hp: boolean; entity: Entity | null; evidence_url: string | null; needs_check: string | null; created_by: string | null; created_at: string
 }
 
 async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: number, tolerance: number) {
@@ -167,7 +167,7 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
   const who = (id: string | null) => { const p = profiles.find((x) => x.id === id); return p ? p.display_name || p.username : '' }
   // ยืนยันแล้ว = ไม่ได้ผูกกับใบเสร็จที่ยังรอตรวจ · ยอดขายมาจาก POS (ไม่ใช้รายการ source pos เดิม)
   const led = ledAll.filter((e) => e.source !== 'pos' && !(e.receipt_id && rcp.get(e.receipt_id)?.status === 'pending'))
-  const entOf = (e: Led): Entity => (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(rulesRaw, e.channel ?? 'other', e.entry_date))
+  const entOf = (e: Led): Entity => e.entity ?? (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(rulesRaw, e.channel ?? 'other', e.entry_date))
   const sourceTh: Record<string, string> = { receipt: 'รับของ/ใบเสร็จ', manual: 'ลงเอง', cash_drawer: 'เงินลิ้นชัก (ปิดกะ)', keg_sale: 'ขายถัง', import: 'บัญชีเก่า' }
   const sorted = led.slice().sort((a, b) => (a.entry_date === b.entry_date ? (a.created_at < b.created_at ? 1 : -1) : a.entry_date < b.entry_date ? 1 : -1))
 
@@ -234,7 +234,9 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
   const expCats = ['beer', 'food', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'marketing', 'repair', 'fees', 'equipment', 'other']
   for (const e of led) {
     const o = mm(e.entry_date.slice(0, 7)); const ent = entOf(e); const a = Number(e.amount)
-    if (e.direction === 'income') { add(o, 'oinc', a); add(o, `oinc_${ent}`, a) } else { add(o, 'exp', a); add(o, `exp_${ent}`, a); add(o, `c_${expCats.includes(e.category ?? '') ? e.category : 'other'}`, a) }
+    if (e.direction === 'income' && e.source === 'import' && e.category === 'sales') { // ยอดขายจากบัญชีเก่า (ก่อนมี POS)
+      add(o, 'sales', a); add(o, `sales_${ent}`, a); add(o, ['transfer', 'cash', 'card'].includes(e.channel ?? '') ? e.channel! : 'transfer', a)
+    } else if (e.direction === 'income') { add(o, 'oinc', a); add(o, `oinc_${ent}`, a) } else { add(o, 'exp', a); add(o, `exp_${ent}`, a); add(o, `c_${expCats.includes(e.category ?? '') ? e.category : 'other'}`, a) }
   }
   const monthTab: unknown[][] = [['เดือน', 'บิล', 'ยอดขาย POS', 'โอน/QR', 'เงินสด', 'บัตร', 'รายรับอื่น', 'รายจ่าย', 'กำไรขั้นต้น',
     'ห้าง: รายรับ', 'ห้าง: รายจ่าย', 'ห้าง: คงเหลือ', 'อิ้ว: รายรับ', 'อิ้ว: รายจ่าย', 'อิ้ว: คงเหลือ', 'จ่ายผสมรอแบ่ง', ...expCats.map((c) => `จ่าย: ${CAT_TH[c]}`)]]
@@ -244,7 +246,7 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
     monthTab.push([k, v('bills'), v('sales'), v('transfer'), v('cash'), v('card'), v('oinc'), v('exp'), r2(v('sales') + v('oinc') - v('exp')),
       r2(incHp), v('exp_hp'), r2(incHp - v('exp_hp')), r2(incIew), v('exp_iew'), r2(incIew - v('exp_iew')), v('unsplit'), ...expCats.map((c) => v(`c_${c}`))])
   }
-  monthTab.push([], [`อัปเดต ${nowTh()} · ยอดขายจากแท็บ POS · วันทำการตัดที่ ${String(cutoff).padStart(2, '0')}:00 · รายจ่ายในนามห้าง = ใบเสร็จออกในนามห้างหุ้นส่วน`])
+  monthTab.push([], [`อัปเดต ${nowTh()} · ยอดขายจากแท็บ POS (ก่อน พ.ย. 69 จากบัญชีเก่า) · วันทำการตัดที่ ${String(cutoff).padStart(2, '0')}:00 · รายจ่ายในนามห้าง = ใบเสร็จออกในนามห้างหุ้นส่วน`])
 
   await writeTab(token, sheetId, T.month, monthTab)
   await writeTab(token, sheetId, T.daily, dailyTab)

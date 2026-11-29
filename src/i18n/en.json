@@ -583,7 +583,12 @@
     "c_marketing": "Marketing",
     "c_repair": "Repairs",
     "c_fees": "Fees",
-    "c_equipment": "Equipment"
+    "c_equipment": "Equipment",
+    "ch_card": "Card",
+    "s_import": "Old books",
+    "needs_check": "Check needed",
+    "evidence": "Evidence",
+    "mark_checked": "Checked"
   },
   "pay": {
     "title": "Payroll",

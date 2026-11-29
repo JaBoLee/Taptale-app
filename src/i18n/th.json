@@ -583,7 +583,12 @@
     "c_marketing": "การตลาด",
     "c_repair": "ซ่อมบำรุง",
     "c_fees": "ค่าธรรมเนียม",
-    "c_equipment": "อุปกรณ์"
+    "c_equipment": "อุปกรณ์",
+    "ch_card": "บัตร",
+    "s_import": "บัญชีเก่า",
+    "needs_check": "ต้องตรวจสอบ",
+    "evidence": "ดูหลักฐาน",
+    "mark_checked": "ตรวจแล้ว"
   },
   "pay": {
     "title": "เงินเดือน",

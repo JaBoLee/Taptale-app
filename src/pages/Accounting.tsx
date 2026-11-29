@@ -7,8 +7,8 @@ import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../co
 import { PosTab } from '../components/PosTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
-  category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | null
-  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null }
+  category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | null
+  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null }
 interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null }
 
@@ -175,10 +175,12 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
     })
   }, [e.receipt_id])
   const total = lines.reduce((n, l) => n + Number(l.amount), 0)
+  const checked = async () => { setBusy(true); await sb.from('ledger').update({ needs_check: null }).eq('id', e.id); setBusy(false); onSaved() }
   const save = async () => {
     if (!edit) return
     setBusy(true)
-    await sb.from('ledger').update({ vendor: edit.vendor || null, doc_no: edit.doc_no || null, invoice_to_hp: e.direction === 'expense' && edit.inv_hp }).eq('id', e.id)
+    await sb.from('ledger').update({ vendor: edit.vendor || null, doc_no: edit.doc_no || null, invoice_to_hp: e.direction === 'expense' && edit.inv_hp,
+      ...(e.direction === 'expense' && e.entity ? { entity: edit.inv_hp ? 'hp' : 'iew' } : {}) }).eq('id', e.id)
     await saveLedgerLines(e.id, edit.lines, e.cash_movement_id, e.receipt_id)
     setBusy(false); setEdit(null); onSaved()
   }
@@ -201,6 +203,7 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
   return (
     <div className="flex flex-col gap-1 rounded-xl bg-paper p-2 text-sm">
       {e.description && <span className="text-muted">{e.description}</span>}
+      {e.needs_check && <span className="text-xs font-semibold text-warn">{t('acct.needs_check')}: {e.needs_check}</span>}
       {lines.map((l, i) => (
         <div key={l.id ?? i} className="flex justify-between gap-2">
           <span className="min-w-0">{l.description}<span className="text-xs text-muted"> · {Number(l.qty)} {l.unit ?? ''} × {fmtMoney(Number(l.unit_price))}</span></span>
@@ -210,7 +213,8 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
       {lines.length > 0 && Math.abs(total - e.amount) > 0.5 && <span className="text-xs text-warn">{t('lines.mismatch', { a: fmtMoney(total), b: fmtMoney(e.amount) })}</span>}
       {lines.length === 0 && <span className="text-xs text-muted">{t('lines.none')}</span>}
       <div className="flex flex-wrap gap-2 pt-1">
-        {url && <a href={url} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl border-[1.5px] border-edge bg-white px-3 text-sm font-semibold">{t('acct.receipt_photo')}</a>}
+        {(url || e.evidence_url) && <a href={url ?? e.evidence_url ?? ''} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl border-[1.5px] border-edge bg-white px-3 text-sm font-semibold">{t(url ? 'acct.receipt_photo' : 'acct.evidence')}</a>}
+        {e.needs_check && <Button small disabled={busy} onClick={checked}>{t('acct.mark_checked')}</Button>}
         <Button small onClick={() => setEdit({ vendor: e.vendor ?? '', doc_no: e.doc_no ?? '', inv_hp: !!e.invoice_to_hp, lines: lines.length ? fromRows(lines) : [emptyLine()] })}>{t('lines.edit')}</Button>
       </div>
     </div>
@@ -524,7 +528,7 @@ export default function Accounting() {
               <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}{e.doc_no ? ` · #${e.doc_no}` : ''}</span>
-                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${e.channel === 'owner_cash' ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
+                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${e.channel === 'owner_cash' ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>

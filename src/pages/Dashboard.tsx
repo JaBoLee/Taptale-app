@@ -7,7 +7,7 @@ import { entityFor, posKey, type DayRow } from '../../supabase/functions/account
 
 type Preset = 'today' | 'd7' | 'month' | 'custom'
 type View = 'all' | 'hp' | 'iew'
-interface Led { entry_date: string; direction: 'income' | 'expense'; amount: number; category: string | null; source: string; channel: string | null; invoice_to_hp: boolean }
+interface Led { entry_date: string; direction: 'income' | 'expense'; amount: number; category: string | null; source: string; channel: string | null; invoice_to_hp: boolean; entity: 'hp' | 'iew' | null }
 
 const pct = (a: number, b: number) => (b ? Math.round(((a - b) / Math.abs(b)) * 100) : null)
 const dayCount = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 864e5) + 1
@@ -22,7 +22,7 @@ function rangeOf(p: Preset, custom: { from: string; to: string }) {
 
 async function loadPeriod(from: string, to: string) {
   const pos = await loadPosMonth(from, addDays(to, 1))
-  const { data } = await sb.from('ledger').select('entry_date, direction, amount, category, source, channel, invoice_to_hp').gte('entry_date', from).lte('entry_date', to).neq('source', 'pos')
+  const { data } = await sb.from('ledger').select('entry_date, direction, amount, category, source, channel, invoice_to_hp, entity').gte('entry_date', from).lte('entry_date', to).neq('source', 'pos')
   const ledger = ((data as Led[]) ?? []).map((e) => ({ ...e, amount: Number(e.amount) }))
   // วันที่ยังไม่มียอด POS แต่ปิดกะแล้ว → ใช้ยอดใบปิดกะเป็นยอดชั่วคราว
   const { data: cl } = await sb.from('shift_closes').select('closed_at, bill_total, bill_count').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${addDays(to, 1)}T12:00:00+07:00`)
@@ -42,12 +42,14 @@ function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
   const pick = (d: DayRow) => (view === 'all' ? d.received : view === 'hp' ? d.hp : d.iew)
   // ยอดชั่วคราว (ใบปิดกะ) ไม่รู้ช่องทาง → นับเฉพาะมุมมอง "รวม"
   const provTotal = [...p.prov.values()].reduce((n, x) => n + x.total, 0)
-  const sales = days.reduce((n, d) => n + pick(d), 0) + (view === 'all' ? provTotal : 0)
+  const isOldSale = (e: Led) => e.direction === 'income' && e.source === 'import' && e.category === 'sales'
   const bills = days.reduce((n, d) => n + d.bills, 0) + (view === 'all' ? [...p.prov.values()].reduce((n, x) => n + x.bills, 0) : 0)
-  const ent = (e: Led) => (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(p.pos.rules, e.channel ?? 'other', e.entry_date))
+  const ent = (e: Led) => e.entity ?? (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(p.pos.rules, e.channel ?? 'other', e.entry_date))
   const led = p.ledger.filter((e) => view === 'all' || ent(e) === view)
   const expense = led.filter((e) => e.direction === 'expense').reduce((n, e) => n + e.amount, 0)
-  const otherInc = led.filter((e) => e.direction === 'income').reduce((n, e) => n + e.amount, 0)
+  const oldSales = led.filter(isOldSale).reduce((n, e) => n + e.amount, 0) // ยอดขายบัญชีเก่า (ก่อนมี POS)
+  const sales = days.reduce((n, d) => n + pick(d), 0) + (view === 'all' ? provTotal : 0) + oldSales
+  const otherInc = led.filter((e) => e.direction === 'income' && !isOldSale(e)).reduce((n, e) => n + e.amount, 0)
   return { sales, bills, expense, otherInc, profit: sales + otherInc - expense, avg: bills ? sales / bills : 0, led }
 }
 
