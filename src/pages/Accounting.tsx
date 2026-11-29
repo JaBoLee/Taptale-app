@@ -289,6 +289,13 @@ function OwnerCash({ owners }: { owners: Member[] }) {
 function CashTab({ month, owners }: { month: string; owners: Member[] }) {
   const { t } = useTranslation()
   const [data, setData] = useState<{ closes: CClose[]; moves: CMove[] } | null>(null)
+  const [rev, setRev] = useState(0)
+  // แก้ว่าใครเป็นคนรับเงินไปเก็บ (รายการเก่าที่พิมพ์ชื่อเอง / เลือกผิด)
+  const setHolder = async (m: CMove, v: string) => {
+    const name = v === 'bank' ? t('close.bank') : owners.find((o) => o.id === v)?.display_name ?? null
+    const { error } = await sb.from('cash_movements').update({ holder_id: v === 'bank' ? null : v, note: name }).eq('id', m.id)
+    if (!error) setRev((r) => r + 1)
+  }
   useEffect(() => {
     const { from, to } = monthRange(month)
     setData(null)
@@ -296,7 +303,7 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
       sb.from('shift_closes').select('id, work_date, cash_open, cash_close, closed_at').gte('closed_at', addDays(from, -3) + 'T00:00:00+07:00').lt('closed_at', to + 'T00:00:00+07:00').order('closed_at'),
       sb.from('cash_movements').select('*').gte('created_at', addDays(from, -3) + 'T00:00:00+07:00').lt('created_at', to + 'T00:00:00+07:00').order('created_at'),
     ]).then(([c, m]) => setData({ closes: (c.data as CClose[]) ?? [], moves: ((m.data as CMove[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })) }))
-  }, [month])
+  }, [month, rev])
   if (!data) return <Card><Empty>…</Empty></Card>
   const { from } = monthRange(month)
   const inMonth = (iso: string) => ymd(new Date(iso)) >= from
@@ -339,10 +346,27 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
       {kept.length > 0 && (
         <Card>
           <span className="text-[15px] font-semibold">{t('acct.cash_kept_list')}</span>
-          {kept.slice().reverse().map((m) => <Row key={m.id}><span className="flex flex-col"><span>{owners.find((o) => o.id === m.holder_id)?.display_name ?? m.note ?? '–'}</span><span className="text-xs text-muted">{fmtDateTime(m.created_at)}</span></span><b>{fmtMoney(m.amount)}</b></Row>)}
+          <span className="text-xs text-muted">{t('acct.kept_fix_hint')}</span>
+          {kept.slice().reverse().map((m) => {
+            const known = owners.some((o) => o.id === m.holder_id)
+            const v = known ? m.holder_id! : m.note === t('close.bank') ? 'bank' : ''
+            return (
+              <Row key={m.id}>
+                <span className="flex min-w-0 flex-col">
+                  <select className={`${inputCls} !h-11 ${v ? '' : 'border-warn'}`} aria-label={t('acct.kept_by')} value={v} onChange={(e) => e.target.value && setHolder(m, e.target.value)}>
+                    {!v && <option value="">{m.note ? t('acct.kept_typed', { name: m.note }) : t('acct.choose_owner')}</option>}
+                    {owners.map((o) => <option key={o.id} value={o.id}>{o.display_name}</option>)}
+                    <option value="bank">{t('close.bank')}</option>
+                  </select>
+                  <span className="text-xs text-muted">{fmtDateTime(m.created_at)}</span>
+                </span>
+                <b>{fmtMoney(m.amount)}</b>
+              </Row>
+            )
+          })}
         </Card>
       )}
-      <OwnerCash owners={owners} />
+      <OwnerCash key={rev} owners={owners} />
       {spent.length > 0 && (
         <Card>
           <span className="text-[15px] font-semibold">{t('acct.cash_spent_list')}</span>

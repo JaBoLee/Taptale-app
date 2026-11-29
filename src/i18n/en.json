@@ -571,7 +571,11 @@
     "oc_pay_hint": "Paying for goods with this cash: record it in Review receipts or Manual entry and choose \"Paid by: Owner-held cash\"",
     "dup_q": "Is this receipt for a drawer cash payment already recorded?",
     "dup_no": "No · record as a new entry",
-    "goods_by_staff": "Received by staff · stock added · check the amount and choose how it was paid"
+    "goods_by_staff": "Received by staff · stock added · check the amount and choose how it was paid",
+    "kept_fix_hint": "Wrong name? Pick the owner who really took the cash; the owner cash balance updates",
+    "kept_by": "Taken by",
+    "kept_typed": "\"{{name}}\" (typed) · choose owner",
+    "choose_owner": "Choose owner"
   },
   "pay": {
     "title": "Payroll",
