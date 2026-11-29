@@ -22,8 +22,13 @@ function rangeOf(p: Preset, custom: { from: string; to: string }) {
 
 async function loadPeriod(from: string, to: string) {
   const pos = await loadPosMonth(from, addDays(to, 1))
-  const { data } = await sb.from('ledger').select('entry_date, direction, amount, category, source, channel, invoice_to_hp, entity').gte('entry_date', from).lte('entry_date', to).neq('source', 'pos')
-  const ledger = ((data as Led[]) ?? []).map((e) => ({ ...e, amount: Number(e.amount) }))
+  const rows: Led[] = []
+  for (let i = 0; ; i += 1000) { // บัญชีเก่ามีหลายพันแถว → ดึงทีละหน้า
+    const { data } = await sb.from('ledger').select('entry_date, direction, amount, category, source, channel, invoice_to_hp, entity').gte('entry_date', from).lte('entry_date', to).neq('source', 'pos').order('id').range(i, i + 999)
+    rows.push(...((data as Led[]) ?? []))
+    if (!data || data.length < 1000) break
+  }
+  const ledger = rows.map((e) => ({ ...e, amount: Number(e.amount) }))
   // วันที่ยังไม่มียอด POS แต่ปิดกะแล้ว → ใช้ยอดใบปิดกะเป็นยอดชั่วคราว
   const { data: cl } = await sb.from('shift_closes').select('closed_at, bill_total, bill_count').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${addDays(to, 1)}T12:00:00+07:00`)
   const cutoff = Number(pos.cfg.cutoff_hour ?? 6)
@@ -51,6 +56,96 @@ function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
   const sales = days.reduce((n, d) => n + pick(d), 0) + (view === 'all' ? provTotal : 0) + oldSales
   const otherInc = led.filter((e) => e.direction === 'income' && !isOldSale(e)).reduce((n, e) => n + e.amount, 0)
   return { sales, bills, expense, otherInc, profit: sales + otherInc - expense, avg: bills ? sales / bills : 0, led }
+}
+
+const kfmt = (v: number) => (Math.abs(v) >= 1000 ? `${Math.round(v / 1000)}k` : `${Math.round(v)}`)
+
+/** การเติบโตรายเดือน 12 เดือนล่าสุด: รายรับ / รายจ่าย (แท่ง) + คงเหลือ (เส้น รายเดือนหรือสะสม) */
+function Growth({ view }: { view: View }) {
+  const { t, i18n } = useTranslation()
+  const [data, setData] = useState<Awaited<ReturnType<typeof loadPeriod>> | null>(null)
+  const [mode, setMode] = useState<'month' | 'cum'>('month')
+  useEffect(() => {
+    let live = true
+    const to = ymd(); const [y, m] = to.split('-').map(Number)
+    loadPeriod(new Date(Date.UTC(y, m - 12, 1)).toISOString().slice(0, 10), to).then((d) => { if (live) setData(d) })
+    return () => { live = false }
+  }, [])
+  const rows = useMemo(() => {
+    if (!data) return []
+    const [y, m] = ymd().split('-').map(Number)
+    const out: { m: string; inc: number; exp: number; net: number; cum: number }[] = []
+    let cum = 0
+    for (let i = 11; i >= 0; i--) {
+      const k = new Date(Date.UTC(y, m - 1 - i, 1)).toISOString().slice(0, 7)
+      const s = summarize({ pos: { ...data.pos, days: data.pos.days.filter((d) => d.date.startsWith(k)) }, ledger: data.ledger.filter((e) => e.entry_date.startsWith(k)),
+        prov: new Map([...data.prov].filter(([d]) => d.startsWith(k))) }, view)
+      const inc = s.sales + s.otherInc
+      if (!out.length && !inc && !s.expense) continue // ตัดเดือนว่างช่วงก่อนเปิดใช้
+      cum += inc - s.expense
+      out.push({ m: k, inc, exp: s.expense, net: inc - s.expense, cum })
+    }
+    return out
+  }, [data, view])
+  const loc = i18n.language === 'th' ? 'th-TH' : i18n.language === 'my' ? 'my-MM' : 'en-GB'
+  const mon = (k: string) => new Date(`${k}-15`).toLocaleDateString(loc, { month: 'short' })
+  if (!data) return <Card><span className="text-[13px] font-semibold">{t('dash.growth')}</span><Loading /></Card>
+  if (!rows.length) return null
+  const line = rows.map((r) => (mode === 'cum' ? r.cum : r.net))
+  const hi = Math.max(1, ...rows.map((r) => Math.max(r.inc, r.exp)), ...line), lo = Math.min(0, ...line)
+  const W = 320, H = 170, top = 10, bot = 22, n = rows.length, gw = W / n
+  const yv = (v: number) => top + ((hi - v) / (hi - lo)) * (H - top - bot)
+  const bw = Math.min(14, gw * 0.32)
+  const pts = line.map((v, i) => `${gw * i + gw / 2},${yv(v)}`).join(' ')
+  const totalInc = rows.reduce((a, r) => a + r.inc, 0), totalExp = rows.reduce((a, r) => a + r.exp, 0)
+  return (
+    <Card>
+      <span className="text-[13px] font-semibold">{t('dash.growth')}</span>
+      <span className="text-xs text-muted">{t('dash.g_hint')}</span>
+      <Seg label={t('dash.g_line')} value={mode} onChange={setMode} options={[{ value: 'month', label: t('dash.g_net') }, { value: 'cum', label: t('dash.g_cum') }]} />
+      <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label={t('dash.growth')}>
+        {[hi, (hi + lo) / 2, lo].filter((v, i, a) => a.indexOf(v) === i).map((v) => (
+          <g key={v}><line x1={0} x2={W} y1={yv(v)} y2={yv(v)} stroke="var(--color-line)" strokeWidth={1} />
+            <text x={2} y={yv(v) - 2} fontSize={8} fill="var(--color-muted)">{kfmt(v)}</text></g>
+        ))}
+        {lo < 0 && <line x1={0} x2={W} y1={yv(0)} y2={yv(0)} stroke="var(--color-ink2)" strokeWidth={1} />}
+        {rows.map((r, i) => {
+          const x = gw * i + gw / 2
+          return (
+            <g key={r.m}>
+              <title>{`${mon(r.m)} · ${t('dash.g_income')} ${fmtMoney(r.inc)} · ${t('dash.g_expense')} ${fmtMoney(r.exp)} · ${t('dash.g_net')} ${fmtMoney(r.net)}`}</title>
+              <rect x={x - bw - 1} y={yv(r.inc)} width={bw} height={Math.max(0, yv(0) - yv(r.inc))} rx={2} fill="var(--color-teal)" />
+              <rect x={x + 1} y={yv(r.exp)} width={bw} height={Math.max(0, yv(0) - yv(r.exp))} rx={2} fill="var(--color-amber)" />
+              <text x={x} y={H - 6} fontSize={9} textAnchor="middle" fill="var(--color-muted)">{mon(r.m)}</text>
+            </g>
+          )
+        })}
+        {n > 1 && <polyline points={pts} fill="none" stroke="var(--color-ink)" strokeWidth={2} />}
+        {line.map((v, i) => <circle key={i} cx={gw * i + gw / 2} cy={yv(v)} r={2.5} fill={v < 0 ? 'var(--color-bad)' : 'var(--color-ink)'} />)}
+      </svg>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-teal align-middle" />{t('dash.g_income')}</span>
+        <span><i className="mr-1 inline-block h-2.5 w-2.5 rounded-sm bg-amber align-middle" />{t('dash.g_expense')}</span>
+        <span><i className="mr-1 inline-block h-0.5 w-3 bg-ink align-middle" />{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
+      </div>
+      <div className="grid grid-cols-[52px_1fr_1fr_1fr] gap-x-2 gap-y-1 text-xs">
+        <span className="text-muted">{t('dash.g_month')}</span><span className="text-right text-muted">{t('dash.g_income')}</span><span className="text-right text-muted">{t('dash.g_expense')}</span><span className="text-right text-muted">{mode === 'cum' ? t('dash.g_cum') : t('dash.g_net')}</span>
+        {rows.map((r, i) => {
+          const p = i ? pct(r.inc, rows[i - 1].inc) : null
+          const v = mode === 'cum' ? r.cum : r.net
+          return (
+            <div key={r.m} className="contents">
+              <span>{mon(r.m)} {r.m.slice(2, 4)}</span>
+              <span className="text-right">{fmtMoney(r.inc)}{p != null && <span className={`ml-1 text-[10px] font-bold ${p >= 0 ? 'text-ok' : 'text-bad'}`}>{p >= 0 ? '▲' : '▼'}{Math.abs(p)}%</span>}</span>
+              <span className="text-right">{fmtMoney(r.exp)}</span>
+              <b className={`text-right ${v < 0 ? 'text-bad' : ''}`}>{fmtMoney(v)}</b>
+            </div>
+          )
+        })}
+      </div>
+      <Row><span className="text-sm">{t('dash.g_total')}</span><b className={totalInc - totalExp < 0 ? 'text-bad' : 'text-ok'}>{fmtMoney(totalInc - totalExp)}</b></Row>
+    </Card>
+  )
 }
 
 export default function Dashboard() {
@@ -167,6 +262,8 @@ export default function Dashboard() {
             ) : <Row><span>{fmtDate(range.from)}</span><b>{fmtMoney(chart[0]?.v ?? 0)}</b></Row>}
             {chart.some((c) => c.prov) && <span className="text-[11px] text-muted"><i className="mr-1 inline-block h-2 w-2 rounded-sm bg-amber" />{t('dash.prov_legend')}</span>}
           </Card>
+
+          <Growth view={view} />
 
           {chTotal > 0 && (
             <Card>

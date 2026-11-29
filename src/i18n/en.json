@@ -853,6 +853,15 @@
     "expense_cat": "Expenses by category",
     "top": "Top menu items",
     "drawer": "Cash in drawer (last close)",
-    "drawer_at": "Closed {{d}}"
+    "drawer_at": "Closed {{d}}",
+    "growth": "Monthly growth",
+    "g_hint": "Last 12 months · income = sales + other income",
+    "g_line": "Balance line",
+    "g_income": "Income",
+    "g_expense": "Expenses",
+    "g_net": "Monthly balance",
+    "g_cum": "Running balance",
+    "g_month": "Month",
+    "g_total": "Balance, all months shown"
   }
 }
