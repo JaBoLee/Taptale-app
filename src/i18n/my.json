@@ -589,7 +589,16 @@
     "needs_check": "စစ်ဆေးရန်",
     "evidence": "အထောက်အထား",
     "mark_checked": "စစ်ပြီး",
-    "bal": "လက်ကျန်"
+    "bal": "လက်ကျန်",
+    "export_range": "ဖိုင်ထဲရှိကာလ",
+    "exp_month": "လ {{m}}",
+    "exp_year": "နှစ် {{y}}",
+    "exp_range": "စိတ်ကြိုက်",
+    "exp_from": "စတင်လ",
+    "exp_to": "ပြီးဆုံးလ",
+    "exp_hint": "အနှစ်ချုပ်၊ အသုံးစာရင်း၊ ပစ္စည်းအသေးစိတ်၊ ဝင်ငွေစာရင်း (POS နေ့စဉ်ပါ) နှင့် POS လမ်းကြောင်းအလိုက် · မစစ်ရသေးသော ပြေစာများ မပါ",
+    "exp_busy": "ဖိုင်ပြုလုပ်နေသည်…",
+    "exp_download": "ဒေါင်းလုဒ်"
   },
   "pay": {
     "title": "လစာ",
@@ -781,7 +790,22 @@
     "s_summary": "Summary",
     "s_expense": "Expense journal",
     "s_items": "Item details",
-    "s_income": "Income journal"
+    "s_income": "Income journal",
+    "title_range": "Tap&Tale စာရင်း",
+    "pos_sales": "ဆိုင်ရောင်းရငွေ (POS)",
+    "pos_transfer": "ငွေလွှဲ/QR",
+    "pos_cash": "ငွေသား",
+    "pos_card": "ကတ်",
+    "pos_mixed": "ရောနှော (မခွဲရသေး)",
+    "pos_other": "အခြား",
+    "by_month": "လအလိုက်",
+    "month": "လ",
+    "other_income": "အခြားဝင်ငွေ",
+    "entity": "အမည်",
+    "pos_payer": "ဆိုင်ဝယ်သူ",
+    "pos_desc": "POS ရောင်းရငွေ ဘောက်ချာ {{n}} · ငွေလွှဲ {{tr}} · ငွေသား {{c}} · ကတ် {{cd}}",
+    "bills": "ဘောက်ချာ",
+    "s_pos": "POS နေ့စဉ်ရောင်းရငွေ"
   },
   "pos": {
     "sheet": "စာရင်း Sheet",

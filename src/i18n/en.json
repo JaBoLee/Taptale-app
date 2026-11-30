@@ -589,7 +589,16 @@
     "needs_check": "Check needed",
     "evidence": "Evidence",
     "mark_checked": "Checked",
-    "bal": "Balance"
+    "bal": "Balance",
+    "export_range": "Period in file",
+    "exp_month": "Month {{m}}",
+    "exp_year": "Year {{y}}",
+    "exp_range": "Custom",
+    "exp_from": "From month",
+    "exp_to": "To month",
+    "exp_hint": "Includes summary, expense journal, item details, income journal (with daily POS sales) and POS sales by channel · unchecked receipts are left out",
+    "exp_busy": "Building file…",
+    "exp_download": "Download"
   },
   "pay": {
     "title": "Payroll",
@@ -781,7 +790,22 @@
     "s_summary": "Summary",
     "s_expense": "Expense journal",
     "s_items": "Item details",
-    "s_income": "Income journal"
+    "s_income": "Income journal",
+    "title_range": "Tap&Tale accounts",
+    "pos_sales": "Store sales (POS)",
+    "pos_transfer": "Transfer/QR",
+    "pos_cash": "Cash",
+    "pos_card": "Card",
+    "pos_mixed": "Mixed (not split)",
+    "pos_other": "Other",
+    "by_month": "By month",
+    "month": "Month",
+    "other_income": "Other income",
+    "entity": "Entity",
+    "pos_payer": "Walk-in customers",
+    "pos_desc": "POS sales {{n}} bills · transfer {{tr}} · cash {{c}} · card {{cd}}",
+    "bills": "Bills",
+    "s_pos": "POS daily sales"
   },
   "pos": {
     "sheet": "Accounts sheet",

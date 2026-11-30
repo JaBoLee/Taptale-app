@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
-import { PosTab } from '../components/PosTab'
+import { PosTab, loadPosMonth } from '../components/PosTab'
 import { BalanceTab } from '../components/BalanceTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
@@ -223,39 +223,133 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
 }
 
 /** ไฟล์ Excel ส่งสำนักบัญชี: สรุป · สมุดรายวันรายจ่าย · รายละเอียดสินค้า · สมุดรายวันรายรับ · เงินสดเจ้าของ */
-async function exportForAccountant(month: string, entries: Entry[], lines: LineRow[], owners: Member[], t: (k: string, o?: Record<string, unknown>) => string) {
-  const rids = entries.map((e) => e.receipt_id).filter(Boolean) as string[]
+/** ดึงทีละ 1,000 แถว (Supabase จำกัดต่อครั้ง) */
+async function pagedRows<T>(q: (a: number, b: number) => PromiseLike<{ data: unknown }>): Promise<T[]> {
+  const out: T[] = []
+  for (let i = 0; ; i += 1000) {
+    const { data } = await q(i, i + 999)
+    const rows = (data as T[] | null) ?? []
+    out.push(...rows)
+    if (rows.length < 1000) break
+  }
+  return out
+}
+const inChunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / 100) }, (_, i) => xs.slice(i * 100, i * 100 + 100))
+
+/** ไฟล์ส่งสำนักบัญชี: ช่วงเดือน from–to (to ไม่รวม) · รายจ่าย/รายรับจากรายการบัญชี + ยอดขาย POS รายวัน */
+async function exportForAccountant(from: string, to: string, label: string, owners: Member[], t: (k: string, o?: Record<string, unknown>) => string) {
+  const [led, pendingR, pos] = await Promise.all([
+    pagedRows<Entry>((a, b) => sb.from('ledger').select('*').gte('entry_date', from).lt('entry_date', to).order('entry_date').order('created_at').range(a, b)),
+    pagedRows<{ id: string }>((a, b) => sb.from('receipts').select('id').eq('status', 'pending').range(a, b)),
+    loadPosMonth(from, to),
+  ])
+  const pendingIds = new Set(pendingR.map((r) => r.id))
+  // ยอดขาย POS มาจากตาราง POS แยก จึงไม่เอารายการบัญชีที่มาจาก POS ซ้ำ · รายการจากใบเสร็จที่เจ้าของยังไม่ตรวจ ไม่ส่ง
+  const entries = led.map((e) => ({ ...e, amount: Number(e.amount) }))
+    .filter((e) => e.source !== 'pos' && !(e.receipt_id && pendingIds.has(e.receipt_id)))
+  const ids = entries.map((x) => x.id), mids = entries.map((x) => x.cash_movement_id).filter(Boolean) as string[], rids = entries.map((x) => x.receipt_id).filter(Boolean) as string[]
+  const res = await Promise.all([
+    ...inChunks(ids).map((c) => sb.from('ledger_lines').select('*').in('ledger_id', c)),
+    ...inChunks(mids).map((c) => sb.from('ledger_lines').select('*').in('cash_movement_id', c)),
+    ...inChunks(rids).map((c) => sb.from('ledger_lines').select('*').in('receipt_id', c)),
+  ])
+  const lines = [...new Map(res.flatMap((r) => (r.data as LineRow[]) ?? []).map((l) => [l.id, l])).values()]
   const links = new Map<string, string>()
-  for (let i = 0; i < rids.length; i += 100) {
-    const { data } = await sb.from('receipts').select('id, drive_url').in('id', rids.slice(i, i + 100))
+  for (const c of inChunks(rids)) {
+    const { data } = await sb.from('receipts').select('id, drive_url').in('id', c)
     for (const r of (data as { id: string; drive_url: string | null }[]) ?? []) if (r.drive_url) links.set(r.id, r.drive_url)
   }
+  const r2 = (n: number) => Math.round(n * 100) / 100
   const cat = (c: string | null) => t(`acct.c_${c ?? 'other'}`)
   const ch = (e: Entry) => (e.channel ? t(`acct.ch_${e.channel}`) + (e.channel === 'owner_cash' ? ` (${owners.find((o) => o.id === e.holder_id)?.display_name ?? ''})` : '') : '')
+  const ent = (e: Entry) => t(`acct.ent_${e.entity ?? (e.invoice_to_hp ? 'hp' : 'iew')}`)
   const linesOf = (e: Entry) => { const own = lines.filter((l) => l.ledger_id === e.id); return own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id)) }
-  const asc = [...entries].sort((a, b) => a.entry_date.localeCompare(b.entry_date))
-  const exp = asc.filter((e) => e.direction === 'expense'), inc = asc.filter((e) => e.direction === 'income')
-  const sum = (xs: Entry[]) => Math.round(xs.reduce((n, e) => n + e.amount, 0) * 100) / 100
-  const byCat = (xs: Entry[]) => Object.entries(xs.reduce<Record<string, number>>((a, e) => { a[cat(e.category)] = (a[cat(e.category)] ?? 0) + e.amount; return a }, {}))
-  const H = (k: string) => t(`xl.${k}`)
+  const exp = entries.filter((e) => e.direction === 'expense'), inc = entries.filter((e) => e.direction === 'income')
+  const days = [...pos.days].sort((a, b) => a.date.localeCompare(b.date))
+  const sum = (xs: Entry[]) => r2(xs.reduce((n, e) => n + e.amount, 0))
+  const posSum = (k: 'received' | 'transfer' | 'cash' | 'card' | 'mixed' | 'other' | 'bills') => r2(days.reduce((n, d) => n + Number(d[k]), 0))
+  const byCat = (xs: Entry[]) => Object.entries(xs.reduce<Record<string, number>>((a, e) => { a[cat(e.category)] = r2((a[cat(e.category)] ?? 0) + e.amount); return a }, {}))
+  const H = (k: string, o?: Record<string, unknown>) => t(`xl.${k}`, o)
+  const totalInc = r2(posSum('received') + sum(inc))
 
-  const summary = [[`${H('title')} ${month}`], [], [H('income_by_cat'), ''], ...byCat(inc).map(([c, v]) => [c, v]), [H('total_income'), sum(inc)], [],
-    [H('expense_by_cat'), ''], ...byCat(exp).map(([c, v]) => [c, v]), [H('total_expense'), sum(exp)], [], [H('net'), Math.round((sum(inc) - sum(exp)) * 100) / 100]]
-  const expJ = [[H('no'), H('date'), H('doc_no'), H('vendor'), H('desc'), H('category'), H('paid_by'), H('amount'), 'VAT', H('tax_inv'), H('n_items'), H('receipt')],
-    ...exp.map((e, i) => [i + 1, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), e.amount, e.vat ?? '', e.has_tax_invoice ? '✓' : '', linesOf(e).length || '', e.receipt_id ? links.get(e.receipt_id) ?? '' : '']),
-    ['', '', '', '', '', '', H('total'), sum(exp)]]
+  // สรุปรายเดือน (เมื่อดึงหลายเดือน)
+  const months = new Map<string, { pos: number; inc: number; exp: number }>()
+  const mo = (d: string) => { const k = d.slice(0, 7); let x = months.get(k); if (!x) months.set(k, x = { pos: 0, inc: 0, exp: 0 }); return x }
+  for (const d of days) mo(d.date).pos += Number(d.received)
+  for (const e of inc) mo(e.entry_date).inc += e.amount
+  for (const e of exp) mo(e.entry_date).exp += e.amount
+  const monthRows = [...months.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => [k, r2(v.pos), r2(v.inc), r2(v.pos + v.inc), r2(v.exp), r2(v.pos + v.inc - v.exp)])
+
+  const summary: unknown[][] = [[`${H('title_range')} ${label}`], [],
+    [H('income_by_cat'), ''],
+    [H('pos_sales'), posSum('received')], [`  ${H('pos_transfer')}`, posSum('transfer')], [`  ${H('pos_cash')}`, posSum('cash')], [`  ${H('pos_card')}`, posSum('card')],
+    ...(posSum('mixed') ? [[`  ${H('pos_mixed')}`, posSum('mixed')]] : []), ...(posSum('other') ? [[`  ${H('pos_other')}`, posSum('other')]] : []),
+    ...byCat(inc).map(([c, v]) => [c, v]), [H('total_income'), totalInc], [],
+    [H('expense_by_cat'), ''], ...byCat(exp).map(([c, v]) => [c, v]), [H('total_expense'), sum(exp)], [],
+    [H('net'), r2(totalInc - sum(exp))]]
+  if (monthRows.length > 1) summary.push([], [H('by_month')], [H('month'), H('pos_sales'), H('other_income'), H('total_income'), H('total_expense'), H('net')], ...monthRows)
+
+  const expJ = [[H('no'), H('date'), H('doc_no'), H('vendor'), H('desc'), H('category'), H('paid_by'), H('entity'), H('amount'), 'VAT', H('tax_inv'), H('n_items'), H('receipt')],
+    ...exp.map((e, i) => [i + 1, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), ent(e), e.amount, e.vat ?? '', e.has_tax_invoice ? '✓' : '', linesOf(e).length || '', (e.receipt_id && links.get(e.receipt_id)) || e.evidence_url || '']),
+    ['', '', '', '', '', '', '', H('total'), sum(exp)]]
   const det = [[H('date'), H('doc_no'), H('vendor'), H('item'), H('qty'), H('unit'), H('unit_price'), H('amount'), H('category')],
     ...exp.flatMap((e) => linesOf(e).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)).map((l) => [e.entry_date, e.doc_no ?? '', e.vendor ?? '', l.description, Number(l.qty), l.unit ?? '', Number(l.unit_price), Number(l.amount), cat(e.category)]))]
+  // สมุดรายวันรายรับ: ยอดขาย POS วันละแถว + รายรับอื่นจากรายการบัญชี เรียงตามวันที่
+  const incRows = [
+    ...days.map((d) => ({ date: d.date, row: (n: number) => [n, d.date, '', H('pos_payer'), H('pos_desc', { n: d.bills, tr: r2(d.transfer), c: r2(d.cash), cd: r2(d.card) }), H('pos_sales'), '', r2(d.received), 'POS'] })),
+    ...inc.map((e) => ({ date: e.entry_date, row: (n: number) => [n, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), e.amount, t(`acct.s_${e.source}`)] })),
+  ].sort((a, b) => a.date.localeCompare(b.date))
   const incJ = [[H('no'), H('date'), H('doc_no'), H('payer'), H('desc'), H('category'), H('received_by'), H('amount'), H('source')],
-    ...inc.map((e, i) => [i + 1, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), e.amount, t(`acct.s_${e.source}`)]),
-    ['', '', '', '', '', '', H('total'), sum(inc)]]
+    ...incRows.map((x, i) => x.row(i + 1)), ['', '', '', '', '', '', H('total'), totalInc]]
+  const posJ = [[H('date'), H('bills'), H('pos_sales'), H('pos_transfer'), H('pos_cash'), H('pos_card'), H('pos_mixed'), H('pos_other'), t('acct.ent_hp'), t('acct.ent_iew')],
+    ...days.map((d) => [d.date, d.bills, r2(d.received), r2(d.transfer), r2(d.cash), r2(d.card), r2(d.mixed), r2(d.other), r2(d.hp), r2(d.iew)]),
+    [H('total'), posSum('bills'), posSum('received'), posSum('transfer'), posSum('cash'), posSum('card'), posSum('mixed'), posSum('other'), r2(days.reduce((n, d) => n + d.hp, 0)), r2(days.reduce((n, d) => n + d.iew, 0))]]
   const wb = XLSX.utils.book_new()
   const add = (name: string, aoa: unknown[][], widths: number[]) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = widths.map((w) => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, name) }
-  add(H('s_summary'), summary, [28, 14])
-  add(H('s_expense'), expJ, [5, 11, 12, 22, 24, 14, 18, 12, 9, 8, 8, 40])
+  add(H('s_summary'), summary, [30, 14, 14, 14, 14, 14])
+  add(H('s_expense'), expJ, [5, 11, 12, 22, 24, 14, 18, 12, 12, 9, 8, 8, 40])
   add(H('s_items'), det, [11, 12, 22, 30, 8, 8, 11, 12, 14])
-  add(H('s_income'), incJ, [5, 11, 12, 20, 24, 14, 16, 12, 10])
-  XLSX.writeFile(wb, `TapTale-บัญชี-${month}.xlsx`)
+  add(H('s_income'), incJ, [5, 11, 12, 20, 40, 14, 16, 12, 10])
+  add(H('s_pos'), posJ, [11, 7, 13, 13, 13, 13, 13, 11, 13, 13])
+  XLSX.writeFile(wb, `TapTale-บัญชี-${label}.xlsx`)
+}
+
+/** เลือกช่วงไฟล์ส่งสำนักบัญชี: เดือนที่เลือก / ทั้งปี / กำหนดเอง */
+function ExportPanel({ month, owners, onClose }: { month: string; owners: Member[]; onClose: () => void }) {
+  const { t } = useTranslation()
+  const year = month.slice(0, 4)
+  const [mode, setMode] = useState<'month' | 'year' | 'range'>('month')
+  const [rf, setRf] = useState(`${year}-01`)
+  const [rt, setRt] = useState(month)
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState(false)
+  const run = async () => {
+    const a = mode === 'month' ? month : mode === 'year' ? `${year}-01` : (rf <= rt ? rf : rt)
+    const b = mode === 'month' ? month : mode === 'year' ? `${year}-12` : (rf <= rt ? rt : rf)
+    const label = mode === 'month' ? month : mode === 'year' ? year : a === b ? a : `${a}_${b}`
+    setBusy(true); setErr(false)
+    try { await exportForAccountant(monthRange(a).from, monthRange(b).to, label, owners, t); onClose() } catch { setErr(true) }
+    setBusy(false)
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-xl bg-paper p-3">
+      <span className="text-sm font-semibold">{t('acct.export_range')}</span>
+      <Seg label={t('acct.export_range')} value={mode} onChange={(v) => setMode(v as 'month' | 'year' | 'range')} options={[
+        { value: 'month', label: t('acct.exp_month', { m: month }) }, { value: 'year', label: t('acct.exp_year', { y: year }) }, { value: 'range', label: t('acct.exp_range') }]} />
+      {mode === 'range' && (
+        <div className="grid grid-cols-2 gap-2">
+          <Field label={t('acct.exp_from')}><input id="exp-from" type="month" className={inputCls} value={rf} onChange={(e) => setRf(e.target.value || rf)} /></Field>
+          <Field label={t('acct.exp_to')}><input id="exp-to" type="month" className={inputCls} value={rt} onChange={(e) => setRt(e.target.value || rt)} /></Field>
+        </div>
+      )}
+      <span className="text-xs text-muted">{t('acct.exp_hint')}</span>
+      {err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
+      <div className="grid grid-cols-2 gap-2">
+        <Button onClick={onClose}>{t('common.cancel')}</Button>
+        <Button variant="primary" disabled={busy} onClick={run}>{busy ? t('acct.exp_busy') : t('acct.exp_download')}</Button>
+      </div>
+    </div>
+  )
 }
 
 interface CClose { id: string; work_date: string; cash_open: number | null; cash_close: number | null; closed_at: string }
@@ -462,7 +556,7 @@ export default function Accounting() {
   }
 
 
-  const exportAccountant = () => exportForAccountant(month, entries, lines, owners, t)
+  const [showExport, setShowExport] = useState(false)
   const exportCsv = () => downloadCsv(`taptale-ledger-${month}.csv`, [
     ['date', 'type', 'amount', 'vat', 'tax_invoice', 'category', 'vendor', 'description', 'source', 'channel'],
     ...entries.map((e) => [e.entry_date, e.direction, e.amount, e.vat, e.has_tax_invoice ? 'yes' : '', e.category, e.vendor, e.description, e.source, e.channel ?? '']),
@@ -521,7 +615,8 @@ export default function Accounting() {
       {tab === 'bal' && <BalanceTab />}
 
       <Card>
-        <Row><span className="text-[15px] font-semibold">{t('acct.entries')}</span><span className="flex gap-1.5"><Button small onClick={exportCsv}>CSV</Button><Button small variant="primary" onClick={exportAccountant}>{t('acct.export_acc')}</Button></span></Row>
+        <Row><span className="text-[15px] font-semibold">{t('acct.entries')}</span><span className="flex gap-1.5"><Button small onClick={exportCsv}>CSV</Button><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button></span></Row>
+        {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
         {entries.length === 0 && <Empty>{t('common.none')}</Empty>}
         {entries.map((e) => {
           const ls = linesOf(e)
