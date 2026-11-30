@@ -5,6 +5,7 @@ import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 import { PosTab, loadPosMonth } from '../components/PosTab'
+import { entityFor } from '../../supabase/functions/account-sync/logic'
 import { BalanceTab } from '../components/BalanceTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
@@ -237,16 +238,23 @@ async function pagedRows<T>(q: (a: number, b: number) => PromiseLike<{ data: unk
 const inChunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / 100) }, (_, i) => xs.slice(i * 100, i * 100 + 100))
 
 /** ไฟล์ส่งสำนักบัญชี: ช่วงเดือน from–to (to ไม่รวม) · รายจ่าย/รายรับจากรายการบัญชี + ยอดขาย POS รายวัน */
-async function exportForAccountant(from: string, to: string, label: string, owners: Member[], t: (k: string, o?: Record<string, unknown>) => string) {
+type ExpEnt = 'all' | 'hp' | 'iew'
+const HP_NAME = 'ห้างหุ้นส่วนสามัญ แทป แอนด์ เทล', HP_TAX = '0992004518750'
+/** หมวดที่นับเป็น "ซื้อสินค้า" ในรายงานเงินสดรับ-จ่าย (ของที่นำมาขาย/ทำอาหาร) */
+const GOODS_CATS = new Set(['food', 'beer'])
+async function exportForAccountant(from: string, to: string, label: string, ent: ExpEnt, owners: Member[], t: (k: string, o?: Record<string, unknown>) => string) {
   const [led, pendingR, pos] = await Promise.all([
     pagedRows<Entry>((a, b) => sb.from('ledger').select('*').gte('entry_date', from).lt('entry_date', to).order('entry_date').order('created_at').range(a, b)),
     pagedRows<{ id: string }>((a, b) => sb.from('receipts').select('id').eq('status', 'pending').range(a, b)),
     loadPosMonth(from, to),
   ])
   const pendingIds = new Set(pendingR.map((r) => r.id))
+  // ในนามใคร: ระบุตรงตัว > รายจ่าย = ใบเสร็จในนามห้าง > รายรับ = กฎช่องทาง/วันที่ (เหมือน Sheet บัญชี)
+  const entOf = (e: Entry): 'hp' | 'iew' => e.entity ?? (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(pos.rules, e.channel ?? 'other', e.entry_date))
   // ยอดขาย POS มาจากตาราง POS แยก จึงไม่เอารายการบัญชีที่มาจาก POS ซ้ำ · รายการจากใบเสร็จที่เจ้าของยังไม่ตรวจ ไม่ส่ง
   const entries = led.map((e) => ({ ...e, amount: Number(e.amount) }))
     .filter((e) => e.source !== 'pos' && !(e.receipt_id && pendingIds.has(e.receipt_id)))
+    .filter((e) => ent === 'all' || entOf(e) === ent)
   const ids = entries.map((x) => x.id), mids = entries.map((x) => x.cash_movement_id).filter(Boolean) as string[], rids = entries.map((x) => x.receipt_id).filter(Boolean) as string[]
   const res = await Promise.all([
     ...inChunks(ids).map((c) => sb.from('ledger_lines').select('*').in('ledger_id', c)),
@@ -262,10 +270,17 @@ async function exportForAccountant(from: string, to: string, label: string, owne
   const r2 = (n: number) => Math.round(n * 100) / 100
   const cat = (c: string | null) => t(`acct.c_${c ?? 'other'}`)
   const ch = (e: Entry) => (e.channel ? t(`acct.ch_${e.channel}`) + (e.channel === 'owner_cash' ? ` (${owners.find((o) => o.id === e.holder_id)?.display_name ?? ''})` : '') : '')
-  const ent = (e: Entry) => t(`acct.ent_${e.entity ?? (e.invoice_to_hp ? 'hp' : 'iew')}`)
+  const entName = (e: Entry) => t(`acct.ent_${entOf(e)}`)
   const linesOf = (e: Entry) => { const own = lines.filter((l) => l.ledger_id === e.id); return own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id)) }
   const exp = entries.filter((e) => e.direction === 'expense'), inc = entries.filter((e) => e.direction === 'income')
-  const days = [...pos.days].sort((a, b) => a.date.localeCompare(b.date))
+  // ยอดขาย POS ต่อวัน · เลือกห้าง/อิ้ว = เฉพาะช่องทางที่เข้าบัญชีนั้นตามกฎ (บิลจ่ายผสมที่ยังไม่แบ่ง ไม่นับ)
+  const keep = (ch: string, d: string) => ent === 'all' || entityFor(pos.rules, ch, d) === ent
+  const days = [...pos.days].sort((a, b) => a.date.localeCompare(b.date)).map((d) => {
+    const transfer = keep('transfer', d.date) ? d.transfer : 0, cash = keep('cash', d.date) ? d.cash : 0, card = keep('card', d.date) ? d.card : 0
+    const other = keep('other', d.date) ? d.other : 0, mixed = ent === 'all' ? d.mixed : 0
+    return { ...d, transfer, cash, card, other, mixed, received: transfer + cash + card + other + mixed }
+  }).filter((d) => d.received !== 0)
+  const unsplit = ent === 'all' ? 0 : r2(pos.days.reduce((n, d) => n + d.mixed, 0))
   const sum = (xs: Entry[]) => r2(xs.reduce((n, e) => n + e.amount, 0))
   const posSum = (k: 'received' | 'transfer' | 'cash' | 'card' | 'mixed' | 'other' | 'bills') => r2(days.reduce((n, d) => n + Number(d[k]), 0))
   const byCat = (xs: Entry[]) => Object.entries(xs.reduce<Record<string, number>>((a, e) => { a[cat(e.category)] = r2((a[cat(e.category)] ?? 0) + e.amount); return a }, {}))
@@ -280,7 +295,8 @@ async function exportForAccountant(from: string, to: string, label: string, owne
   for (const e of exp) mo(e.entry_date).exp += e.amount
   const monthRows = [...months.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => [k, r2(v.pos), r2(v.inc), r2(v.pos + v.inc), r2(v.exp), r2(v.pos + v.inc - v.exp)])
 
-  const summary: unknown[][] = [[`${H('title_range')} ${label}`], [],
+  const who = ent === 'hp' ? `${HP_NAME} (${H('tax_id')} ${HP_TAX})` : ent === 'iew' ? t('acct.ent_iew') : H('all_entities')
+  const summary: unknown[][] = [[`${H('title_range')} ${label}`], [`${H('entity')}: ${who}`], ...(unsplit ? [[H('unsplit_note', { n: unsplit })]] : []), [],
     [H('income_by_cat'), ''],
     [H('pos_sales'), posSum('received')], [`  ${H('pos_transfer')}`, posSum('transfer')], [`  ${H('pos_cash')}`, posSum('cash')], [`  ${H('pos_card')}`, posSum('card')],
     ...(posSum('mixed') ? [[`  ${H('pos_mixed')}`, posSum('mixed')]] : []), ...(posSum('other') ? [[`  ${H('pos_other')}`, posSum('other')]] : []),
@@ -290,7 +306,7 @@ async function exportForAccountant(from: string, to: string, label: string, owne
   if (monthRows.length > 1) summary.push([], [H('by_month')], [H('month'), H('pos_sales'), H('other_income'), H('total_income'), H('total_expense'), H('net')], ...monthRows)
 
   const expJ = [[H('no'), H('date'), H('doc_no'), H('vendor'), H('desc'), H('category'), H('paid_by'), H('entity'), H('amount'), 'VAT', H('tax_inv'), H('n_items'), H('receipt')],
-    ...exp.map((e, i) => [i + 1, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), ent(e), e.amount, e.vat ?? '', e.has_tax_invoice ? '✓' : '', linesOf(e).length || '', (e.receipt_id && links.get(e.receipt_id)) || e.evidence_url || '']),
+    ...exp.map((e, i) => [i + 1, e.entry_date, e.doc_no ?? '', e.vendor ?? '', e.description ?? '', cat(e.category), ch(e), entName(e), e.amount, e.vat ?? '', e.has_tax_invoice ? '✓' : '', linesOf(e).length || '', (e.receipt_id && links.get(e.receipt_id)) || e.evidence_url || '']),
     ['', '', '', '', '', '', '', H('total'), sum(exp)]]
   const det = [[H('date'), H('doc_no'), H('vendor'), H('item'), H('qty'), H('unit'), H('unit_price'), H('amount'), H('category')],
     ...exp.flatMap((e) => linesOf(e).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0)).map((l) => [e.entry_date, e.doc_no ?? '', e.vendor ?? '', l.description, Number(l.qty), l.unit ?? '', Number(l.unit_price), Number(l.amount), cat(e.category)]))]
@@ -304,6 +320,23 @@ async function exportForAccountant(from: string, to: string, label: string, owne
   const posJ = [[H('date'), H('bills'), H('pos_sales'), H('pos_transfer'), H('pos_cash'), H('pos_card'), H('pos_mixed'), H('pos_other'), t('acct.ent_hp'), t('acct.ent_iew')],
     ...days.map((d) => [d.date, d.bills, r2(d.received), r2(d.transfer), r2(d.cash), r2(d.card), r2(d.mixed), r2(d.other), r2(d.hp), r2(d.iew)]),
     [H('total'), posSum('bills'), posSum('received'), posSum('transfer'), posSum('cash'), posSum('card'), posSum('mixed'), posSum('other'), r2(days.reduce((n, d) => n + d.hp, 0)), r2(days.reduce((n, d) => n + d.iew, 0))]]
+  // รายงานเงินสดรับ-จ่าย ตามแบบกรมสรรพากร: วัน/เดือน/ปี · รายการ · รายรับ · รายจ่าย (ซื้อสินค้า / ค่าใช้จ่ายอื่น) · หมายเหตุ · สรุปทุกสิ้นเดือน
+  type CashRow = { d: string; item: string; inc: number; goods: number; other: number; note: string }
+  const cashRows: CashRow[] = [
+    ...days.map((d) => ({ d: d.date, item: H('pos_daily_item'), inc: r2(d.received), goods: 0, other: 0, note: H('pos_desc', { n: d.bills, tr: r2(d.transfer), c: r2(d.cash), cd: r2(d.card) }) })),
+    ...inc.map((e) => ({ d: e.entry_date, item: [cat(e.category), e.vendor, e.description].filter(Boolean).join(' · '), inc: e.amount, goods: 0, other: 0, note: e.doc_no ?? '' })),
+    ...exp.map((e) => { const g = GOODS_CATS.has(e.category ?? ''); return { d: e.entry_date, item: [cat(e.category), e.vendor, e.description].filter(Boolean).join(' · '), inc: 0, goods: g ? e.amount : 0, other: g ? 0 : e.amount, note: [e.doc_no, ch(e)].filter(Boolean).join(' · ') } }),
+  ].sort((a, b) => a.d.localeCompare(b.d) || b.inc - a.inc)
+  const cashJ: unknown[][] = [[H('cash_title')], [`${H('owner_name')}: ${ent === 'hp' ? HP_NAME : ent === 'iew' ? t('acct.ent_iew') : 'Tap&Tale'}`],
+    [`${H('tax_id')}: ${ent === 'hp' ? HP_TAX : ''}`], [`${H('shop_name')}: Tap&Tale Craft Beer Bar`], [],
+    [H('date'), H('cash_item'), H('cash_in'), H('cash_goods'), H('cash_other'), H('note')]]
+  let cur = '', mIn = 0, mG = 0, mO = 0
+  const flush = () => { if (cur) cashJ.push(['', H('month_total', { m: cur }), r2(mIn), r2(mG), r2(mO), H('month_net', { n: r2(mIn - mG - mO) })]); mIn = mG = mO = 0 }
+  for (const r of cashRows) {
+    if (r.d.slice(0, 7) !== cur) { flush(); cur = r.d.slice(0, 7) }
+    cashJ.push([r.d, r.item, r.inc || '', r.goods || '', r.other || '', r.note]); mIn += r.inc; mG += r.goods; mO += r.other
+  }
+  flush()
   const wb = XLSX.utils.book_new()
   const add = (name: string, aoa: unknown[][], widths: number[]) => { const ws = XLSX.utils.aoa_to_sheet(aoa); ws['!cols'] = widths.map((w) => ({ wch: w })); XLSX.utils.book_append_sheet(wb, ws, name) }
   add(H('s_summary'), summary, [30, 14, 14, 14, 14, 14])
@@ -311,7 +344,8 @@ async function exportForAccountant(from: string, to: string, label: string, owne
   add(H('s_items'), det, [11, 12, 22, 30, 8, 8, 11, 12, 14])
   add(H('s_income'), incJ, [5, 11, 12, 20, 40, 14, 16, 12, 10])
   add(H('s_pos'), posJ, [11, 7, 13, 13, 13, 13, 13, 11, 13, 13])
-  XLSX.writeFile(wb, `TapTale-บัญชี-${label}.xlsx`)
+  add(H('s_cash'), cashJ, [11, 44, 13, 13, 13, 40])
+  XLSX.writeFile(wb, `TapTale-บัญชี-${ent === 'all' ? '' : ent === 'hp' ? 'ห้าง-' : 'อิ้ว-'}${label}.xlsx`)
 }
 
 /** เลือกช่วงไฟล์ส่งสำนักบัญชี: เดือนที่เลือก / ทั้งปี / กำหนดเอง */
@@ -319,6 +353,7 @@ function ExportPanel({ month, owners, onClose }: { month: string; owners: Member
   const { t } = useTranslation()
   const year = month.slice(0, 4)
   const [mode, setMode] = useState<'month' | 'year' | 'range'>('month')
+  const [ent, setEnt] = useState<ExpEnt>('all')
   const [rf, setRf] = useState(`${year}-01`)
   const [rt, setRt] = useState(month)
   const [busy, setBusy] = useState(false)
@@ -328,7 +363,7 @@ function ExportPanel({ month, owners, onClose }: { month: string; owners: Member
     const b = mode === 'month' ? month : mode === 'year' ? `${year}-12` : (rf <= rt ? rt : rf)
     const label = mode === 'month' ? month : mode === 'year' ? year : a === b ? a : `${a}_${b}`
     setBusy(true); setErr(false)
-    try { await exportForAccountant(monthRange(a).from, monthRange(b).to, label, owners, t); onClose() } catch { setErr(true) }
+    try { await exportForAccountant(monthRange(a).from, monthRange(b).to, label, ent, owners, t); onClose() } catch { setErr(true) }
     setBusy(false)
   }
   return (
@@ -336,6 +371,9 @@ function ExportPanel({ month, owners, onClose }: { month: string; owners: Member
       <span className="text-sm font-semibold">{t('acct.export_range')}</span>
       <Seg label={t('acct.export_range')} value={mode} onChange={(v) => setMode(v as 'month' | 'year' | 'range')} options={[
         { value: 'month', label: t('acct.exp_month', { m: month }) }, { value: 'year', label: t('acct.exp_year', { y: year }) }, { value: 'range', label: t('acct.exp_range') }]} />
+      <Seg label={t('acct.exp_entity')} value={ent} onChange={(v) => setEnt(v as ExpEnt)} options={[
+        { value: 'all', label: t('acct.exp_all') }, { value: 'hp', label: t('acct.ent_hp') }, { value: 'iew', label: t('acct.ent_iew') }]} />
+      {ent !== 'all' && <span className="text-xs text-muted">{t(ent === 'hp' ? 'acct.exp_hp_hint' : 'acct.exp_iew_hint')}</span>}
       {mode === 'range' && (
         <div className="grid grid-cols-2 gap-2">
           <Field label={t('acct.exp_from')}><input id="exp-from" type="month" className={inputCls} value={rf} onChange={(e) => setRf(e.target.value || rf)} /></Field>

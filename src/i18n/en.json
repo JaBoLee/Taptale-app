@@ -596,9 +596,13 @@
     "exp_range": "Custom",
     "exp_from": "From month",
     "exp_to": "To month",
-    "exp_hint": "Includes summary, expense journal, item details, income journal (with daily POS sales) and POS sales by channel · unchecked receipts are left out",
+    "exp_hint": "Includes summary · expense journal · item details · income journal (with daily POS sales) · POS daily sales · cash receipts/payments report (Revenue Dept. format) · unchecked receipts are left out",
     "exp_busy": "Building file…",
-    "exp_download": "Download"
+    "exp_download": "Download",
+    "exp_entity": "Entity",
+    "exp_all": "All",
+    "exp_hp_hint": "Partnership = sales paid into the partnership account (per rules in Settings) + income marked as partnership · expenses with receipts in the partnership name",
+    "exp_iew_hint": "Iew = sales and income not paid into the partnership account · expenses with receipts not in the partnership name"
   },
   "pay": {
     "title": "Payroll",
@@ -805,7 +809,22 @@
     "pos_payer": "Walk-in customers",
     "pos_desc": "POS sales {{n}} bills · transfer {{tr}} · cash {{c}} · card {{cd}}",
     "bills": "Bills",
-    "s_pos": "POS daily sales"
+    "s_pos": "POS daily sales",
+    "tax_id": "Tax ID",
+    "all_entities": "All (partnership + Iew)",
+    "unsplit_note": "Note: mixed-payment bills not yet split ({{n}} THB) are not counted here (split them in Accounting → POS)",
+    "pos_daily_item": "Store sales for the day (POS)",
+    "cash_title": "Cash receipts and payments report",
+    "owner_name": "Operator",
+    "shop_name": "Business name",
+    "cash_item": "Item",
+    "cash_in": "Receipts (THB)",
+    "cash_goods": "Payments: goods purchased (THB)",
+    "cash_other": "Payments: other expenses (THB)",
+    "note": "Note",
+    "month_total": "Total {{m}}",
+    "month_net": "Net {{n}}",
+    "s_cash": "Cash report"
   },
   "pos": {
     "sheet": "Accounts sheet",
