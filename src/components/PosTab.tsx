@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { sb, addDays, fmtMoney, fmtDate, fmtDateTime } from '../lib/db'
+import { sb, addDays, fmtMoney, fmtDate, fmtDateTime, fmtTime, loadMembers } from '../lib/db'
 import { Button, Card, Empty, Field, Msg, Row, inputCls } from './ui'
 import { dailyRows, fixCandidates, fixSplit, posKey, type PayFix, type PosBill, type PosItem, type Rule } from '../../supabase/functions/account-sync/logic'
 
@@ -30,23 +30,28 @@ export async function loadPosMonth(from: string, to: string) {
     paged<Bill>((a, b) => sb.from('pos_bills').select('*').gte('business_date', from).lt('business_date', to).order('sold_at').range(a, b)),
     paged<PosItem>((a, b) => sb.from('pos_items').select('*').gte('business_date', from).lt('business_date', to).order('sold_at').range(a, b)),
     paged<{ pos_key: string; category: string; glass_ml: number | null }>((a, b) => sb.from('pos_menu_map').select('*').order('pos_key').range(a, b)),
-    paged<{ closed_at: string; bill_total: number | null }>((a, b) => sb.from('shift_closes').select('closed_at, bill_total').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${to}T12:00:00+07:00`).range(a, b)),
+    paged<ShiftRow>((a, b) => sb.from('shift_closes').select('closed_at, bill_total, bill_count, shift_code, profile_id').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${to}T12:00:00+07:00`).range(a, b)),
     paged<Rule>((a, b) => sb.from('entity_rules').select('channel, from_date, entity').order('id').range(a, b)),
     sb.from('app_settings').select('value').eq('key', 'account_sync').maybeSingle(),
   ])
   const cfg = ((cfgRow as { data: { value: SyncCfg } | null }).data?.value ?? {}) as SyncCfg
   const cutoff = Number(cfg.cutoff_hour ?? 6)
   const shiftBy = new Map<string, number>()
+  // ใบปิดกะแต่ละใบของวันขาย (ตัดวันตามเวลาตัดวัน) → ใช้บอกว่ายอดไม่ตรงมาจากกะไหน
+  const shiftsOf: Record<string, ShiftRow[]> = {}
   for (const c of closes) {
-    if (c.bill_total == null) continue
     const d = new Date(new Date(c.closed_at).getTime() + 7 * 3600e3 - cutoff * 3600e3).toISOString().slice(0, 10)
-    if (d >= from && d < to) shiftBy.set(d, (shiftBy.get(d) ?? 0) + Number(c.bill_total))
+    if (d < from || d >= to) continue
+    ;(shiftsOf[d] ??= []).push(c)
+    if (c.bill_total != null) shiftBy.set(d, (shiftBy.get(d) ?? 0) + Number(c.bill_total))
   }
   const cat = new Map(map.map((m) => [m.pos_key, m.category]))
   const days = dailyRows(bills.map((b) => ({ ...b, gross: +b.gross, discount: +b.discount, received: +b.received })),
     items.map((i) => ({ ...i, amount: +i.amount, discount: +i.discount, qty: +i.qty })), rules, (n) => cat.get(posKey(n)) ?? 'other', shiftBy)
-  return { bills, items, map, rules, cfg, days }
+  return { bills, items, map, rules, cfg, days, shiftsOf }
 }
+
+interface ShiftRow { closed_at: string; bill_total: number | null; bill_count: number | null; shift_code: string | null; profile_id: string }
 
 /** บัญชี → POS: สถานะ Sheet บัญชี · ยอดขายรายวัน · บิลจ่ายผสมรอแบ่ง · เมนูที่ยังไม่จัดหมวด */
 export function PosTab({ month }: { month: string }) {
@@ -58,6 +63,8 @@ export function PosTab({ month }: { month: string }) {
   const [split, setSplit] = useState<Record<string, { transfer: string; cash: string; card: string }>>({})
   const [fixes, setFixes] = useState<PayFix[]>([])
   const [pick, setPick] = useState<Record<string, string>>({})
+  const [names, setNames] = useState<Record<string, string>>({})
+  useEffect(() => { loadMembers().then((ms) => setNames(Object.fromEntries(ms.map((m) => [m.id, m.display_name])))) }, [])
 
   const load = useCallback(async () => {
     const { from, to } = monthBounds(month)
@@ -195,7 +202,16 @@ export function PosTab({ month }: { month: string }) {
           <div key={d.date} className="flex flex-col border-b border-line py-1.5 last:border-0">
             <Row><span className="text-sm font-semibold">{fmtDate(d.date)} · {t('pos.n_bills', { n: d.bills })}</span><b>{fmtMoney(d.received)}</b></Row>
             <span className="text-xs text-muted">{t('pos.day_split', { tr: fmtMoney(d.transfer), c: fmtMoney(d.cash), cd: fmtMoney(d.card) })}{d.mixed ? ` · ${t('pos.ch_mixed')} ${fmtMoney(d.mixed)}` : ''}</span>
-            {d.diff != null && Math.abs(d.diff) > tol && <span className="text-xs font-semibold text-bad">{t('pos.mismatch', { s: fmtMoney(d.shift_total ?? 0), d: fmtMoney(d.diff) })}</span>}
+            {d.diff != null && Math.abs(d.diff) > tol && (
+              <div className="mt-1 flex flex-col gap-0.5 rounded-xl bg-badbg px-3 py-2 text-xs text-bad">
+                <b>{t(d.diff > 0 ? 'pos.mm_more' : 'pos.mm_less', { d: fmtMoney(Math.abs(d.diff)) })}</b>
+                <span>{t('pos.mm_pos', { n: d.bills, a: fmtMoney(d.received) })}</span>
+                {(data.shiftsOf[d.date] ?? []).map((c, i) => (
+                  <span key={i}>{t('pos.mm_shift', { shift: c.shift_code ?? '–', name: names[c.profile_id] ?? '–', time: fmtTime(c.closed_at), n: c.bill_count ?? '–', a: c.bill_total == null ? '–' : fmtMoney(Number(c.bill_total)) })}</span>
+                ))}
+                <span className="text-ink2">{t('pos.mm_hint')}</span>
+              </div>
+            )}
           </div>
         ))}
       </Card>

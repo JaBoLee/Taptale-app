@@ -597,7 +597,7 @@ const BILLS = [
 type Kind = 'bill' | 'partner' | 'other'
 
 /** ลงรายจ่าย (เจ้าของ): บิลประจำ (จำค่าจากครั้งก่อน) · หุ้นส่วนเบิก · อื่น ๆ (รวมรายรับอื่น) */
-function NewEntry({ owners, onDone }: { owners: Member[]; onDone: () => void }) {
+function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: () => void; initialBill?: string | null }) {
   const { t } = useTranslation()
   const [kind, setKind] = useState<Kind>('bill')
   const [bill, setBill] = useState('')
@@ -618,6 +618,7 @@ function NewEntry({ owners, onDone }: { owners: Member[]; onDone: () => void }) 
     setMf((v) => ({ ...v, vendor: b.vendor, category: b.cat, inv_hp: last?.invoice_to_hp ?? v.inv_hp,
       channel: last?.channel && last.channel !== 'cash' ? last.channel : 'transfer', holder: last?.holder_id ?? '' }))
   }
+  useEffect(() => { if (initialBill && BILLS.some((b) => b.k === initialBill)) pickBill(initialBill) }, [initialBill]) // eslint-disable-line react-hooks/exhaustive-deps
   const amount = Number(mf.amount) || linesTotal(mLines)
   const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || !!bill) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
   const save = async () => {
@@ -786,7 +787,7 @@ export default function Accounting() {
       </div>
 
       <Button variant="primary" onClick={() => setShowNew(!showNew)} aria-expanded={showNew}>{showNew ? t('acct.new_close') : `+ ${t('acct.new_title')}`}</Button>
-      {showNew && <NewEntry owners={owners} onDone={load} />}
+      {showNew && <NewEntry owners={owners} onDone={load} initialBill={q.get('bill')} />}
 
       <Card>
         <span className="text-[15px] font-semibold">{t('acct.waiting', { n: waiting })}</span>

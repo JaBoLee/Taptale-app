@@ -10,12 +10,33 @@ interface Move { direction: 'in' | 'out'; amount: number; reason: string; create
 interface Issue { cur: Close; prev: Close; diff: number; moves: Move[] }
 interface PayFix { id: string; work_date: string; shift_code: string | null; bill_no: string | null; amount: number; recorded_as: string; actual: string; note: string | null; created_by: string; created_at: string }
 
+/** บิลประจำ: วันครบกำหนด + วิธีหาว่าเดือนนี้ลงแล้วหรือยัง (ชื่อผู้รับ/หมวด) */
+const DUE = [
+  { k: 'rent', day: 5, vendor: null, cat: 'rent' },
+  { k: 'elec', day: 15, vendor: '%ไฟฟ้า%', cat: null },
+  { k: 'water', day: 15, vendor: '%ประปา%', cat: null },
+  { k: 'net', day: 15, vendor: '%ADVANCED MPAY%', cat: null },
+  { k: 'coway', day: 15, vendor: '%coway%', cat: null },
+] as const
+
 export default function OwnerHome() {
   const { t } = useTranslation()
   const [issues, setIssues] = useState<Issue[]>([])
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
   const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0 })
   const [owners, setOwners] = useState<Member[]>([])
+  const [due, setDue] = useState<string[]>([])
+  useEffect(() => {
+    // เตือนจ่ายบิล: ค่าเช่าตั้งแต่วันที่ 5 · น้ำ ไฟ เน็ต Coway ตั้งแต่วันที่ 15 จนกว่าจะลงรายจ่ายของเดือนนี้
+    const d = ymd(), day = Number(d.slice(8, 10)), m0 = d.slice(0, 8) + '01'
+    const list = DUE.filter((b) => day >= b.day)
+    if (!list.length) return
+    Promise.all(list.map((b) => {
+      let q = sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').gte('entry_date', m0)
+      q = b.vendor ? q.ilike('vendor', b.vendor) : q.eq('category', b.cat!)
+      return q.then(({ count }) => (count ? null : b.k))
+    })).then((ks) => setDue(ks.filter(Boolean) as string[]))
+  }, [])
   const [keep, setKeep] = useState<{ open: boolean; amount: string; holder: string; busy: boolean; msg: { ok: boolean; text: string } | null }>({ open: false, amount: '', holder: '', busy: false, msg: null })
   /** เจ้าของนำเงินจากลิ้นชักไปเก็บ = ย้ายเงิน ไม่ใช่รายจ่าย */
   const saveKeep = async () => {
@@ -166,12 +187,13 @@ export default function OwnerHome() {
         </Card>
       )}
       <Msg msg={keep.msg} />
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0) && (
+      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0 || due.length > 0) && (
         <Card tone="warn">
           <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
           {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
           {counts.leaves > 0 && <Link to="/team" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_leaves', { n: counts.leaves })}</span><b>›</b></Link>}
           {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
+          {due.map((k) => <Link key={k} to={`/accounting?new=1&bill=${k}`} className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_due', { what: t(`acct.b_${k}`) })}</span><b>›</b></Link>)}
           {counts.unpaid > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_unpaid', { n: counts.unpaid })}</span><b>›</b></Link>}
           {counts.owed > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_owed', { n: counts.owed })}</span><b>›</b></Link>}
           {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}

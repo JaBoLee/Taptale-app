@@ -632,9 +632,9 @@
     "exp_all": "All",
     "exp_hp_hint": "Partnership = sales paid into the partnership account (per rules in Settings) + income marked as partnership · expenses with receipts in the partnership name",
     "exp_iew_hint": "Iew = sales and income not paid into the partnership account · expenses with receipts not in the partnership name",
-    "ch_partner": "Partner paid",
+    "ch_partner": "Partner paid first",
     "partner_who": "Who paid",
-    "partner_hint": "Recorded as an expense and listed under Owed to partners until repaid",
+    "partner_hint": "A partner paid with their own money → it's a shop expense and shows under Shop owes partners until the shop pays them back",
     "confirm_ok": "Confirm ✓",
     "repaid": "Repaid",
     "repaid_how": "Repaid by",
@@ -644,7 +644,7 @@
     "new_kind": "Type",
     "new_close": "Close form",
     "k_bill": "Regular bill",
-    "k_partner": "Partner claim",
+    "k_partner": "Partner paid",
     "k_other": "Other",
     "b_elec": "Electricity",
     "b_water": "Water",
@@ -658,7 +658,7 @@
     "photo_opt": "Photo of receipt / slip (if any)",
     "more_detail": "Receipt no. · items",
     "waiting": "Waiting · {{n}}",
-    "owed": "Owed to partners",
+    "owed": "Shop owes partners",
     "show_all": "Show all ({{n}})",
     "tools": "More tools: POS · cash · balances · accountant export",
     "s_keg": "Keg received"
@@ -749,7 +749,8 @@
     "q_keg": "Receive keg",
     "q_keep": "Take cash from drawer",
     "t_unpaid": "Expenses waiting for how paid ({{n}})",
-    "t_owed": "Owed to partners ({{n}})"
+    "t_owed": "Shop owes partners ({{n}})",
+    "t_due": "{{what}} is due (not recorded this month)"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
@@ -929,7 +930,12 @@
     "fix_none": "No matching POS bill (channel/amount/bill no.) — check the bill number with staff",
     "fix_pick": "Pick POS bill",
     "fix_change": "Change to another bill",
-    "fix_apply": "Fix this bill"
+    "fix_apply": "Fix this bill",
+    "mm_more": "POS is {{d}} more than shift closes",
+    "mm_less": "POS is {{d}} less than shift closes",
+    "mm_pos": "POS: {{n}} bills, received {{a}}",
+    "mm_shift": "Close {{shift}} · {{name}} · sent {{time}} · {{n}} bills · {{a}}",
+    "mm_hint": "Compares POS sales with the bill total staff typed on the shift close (not drawer cash) · a different bill count means a close is missing or extra"
   },
   "accset": {
     "title": "Accounts sheet and POS sales",
