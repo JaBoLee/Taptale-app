@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers } from '../lib/db'
-import { Card, Page, Pill, Row } from '../components/ui'
+import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers, type Member } from '../lib/db'
+import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 import { loadPosMonth } from '../components/PosTab'
 
 interface Close { id: string; profile_id: string; work_date: string; shift_code: string | null; bill_count: number | null; bill_total: number | null; cash_open: number; cash_close: number; closed_at: string; cash_reviewed_at?: string | null }
@@ -14,7 +14,20 @@ export default function OwnerHome() {
   const { t } = useTranslation()
   const [issues, setIssues] = useState<Issue[]>([])
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
-  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0 })
+  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0 })
+  const [owners, setOwners] = useState<Member[]>([])
+  const [keep, setKeep] = useState<{ open: boolean; amount: string; holder: string; busy: boolean; msg: { ok: boolean; text: string } | null }>({ open: false, amount: '', holder: '', busy: false, msg: null })
+  /** เจ้าของนำเงินจากลิ้นชักไปเก็บ = ย้ายเงิน ไม่ใช่รายจ่าย */
+  const saveKeep = async () => {
+    const amount = Number(keep.amount)
+    if (!amount || !keep.holder) { setKeep({ ...keep, msg: { ok: false, text: t('owner.keep_need') } }); return }
+    setKeep({ ...keep, busy: true })
+    const { data: u } = await sb.auth.getUser()
+    const holderId = keep.holder !== 'bank' ? keep.holder : null
+    const note = keep.holder === 'bank' ? t('close.bank') : owners.find((o) => o.id === keep.holder)?.display_name ?? ''
+    const { error } = await sb.from('cash_movements').insert({ direction: 'out', amount, reason: 'safekeep', note, holder_id: holderId, created_by: u.user?.id })
+    setKeep({ open: !!error, amount: error ? keep.amount : '', holder: '', busy: false, msg: error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('owner.keep_saved', { amount: fmtMoney(amount), who: note }) } })
+  }
   const [names, setNames] = useState<Record<string, string>>({})
   const [fixes, setFixes] = useState<PayFix[]>([])
   const [range, setRange] = useState(() => ({ from: ymd(), to: ymd() }))
@@ -63,6 +76,12 @@ export default function OwnerHome() {
       if (!fx.error) setFixes(((fx.data as PayFix[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })))
       const nm: Record<string, string> = {}
       for (const m of members) nm[m.id] = m.display_name
+      setOwners(members.filter((m) => m.role === 'owner'))
+      // รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน + ค้างคืนหุ้นส่วน (ถ้ายังไม่รัน 0021 ก็ข้าม)
+      Promise.all([
+        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').is('channel', null).in('source', ['keg', 'manual', 'receipt']).gte('entry_date', '2026-11-01'),
+        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('channel', 'partner').is('reimbursed_at', null),
+      ]).then(([a, b]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0 })))
       setNames(nm)
       const tol = s.cash_tolerance?.amount ?? 0
       const C = ((closes as Close[]) ?? []).map((c) => ({ ...c, cash_open: Number(c.cash_open), cash_close: Number(c.cash_close) }))
@@ -99,15 +118,8 @@ export default function OwnerHome() {
     })()
   }, [])
 
-  const links = [
-    { to: '/dashboard', label: t('owner.l_dash') }, { to: '/team', label: t('owner.l_team') }, { to: '/payroll', label: t('owner.l_payroll') }, { to: '/users', label: t('owner.l_users') },
-    { to: '/orders', label: t('owner.l_orders') }, { to: '/empty-kegs', label: t('owner.l_empty') }, { to: '/accounting', label: t('owner.l_acct') },
-    { to: '/items', label: t('owner.l_items') }, { to: '/recipes', label: t('owner.l_menus') }, { to: '/settings', label: t('owner.l_settings') },
-    { to: '/schedule', label: t('sched.mine') },
-  ]
-
   return (
-    <Page title={t('owner.title')}>
+    <Page title={t('nav.today')}>
       <div className="grid grid-cols-2 gap-2.5">
         <div className="col-span-2 flex flex-col gap-2 rounded-[18px] bg-ink p-3.5 text-white">
           <span className="text-xs text-herosub">{range.from === today && range.to === today ? t('owner.kpi_sales') : t('owner.sales_range')}</span>
@@ -127,18 +139,41 @@ export default function OwnerHome() {
             })}
           </div>
         </div>
-        <div className="col-span-2 flex flex-col gap-1 rounded-[18px] bg-tealbg p-3.5 text-tealink">
-          <span className="text-xs">{t('owner.inside')}</span>
-          <span className="text-[22px] font-bold">{inside.length}</span>
-          <span className="truncate text-xs">{inside.map((x) => x.name).join(', ') || t('owner.nobody')}</span>
-        </div>
+        <span className="col-span-2 truncate px-1 text-xs text-muted">{t('owner.inside')}: {inside.map((x) => x.name).join(', ') || t('owner.nobody')}</span>
       </div>
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0) && (
+      <div className="grid grid-cols-3 gap-2">
+        <Link to="/accounting?new=1" className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-2xl bg-amber px-1 text-center text-[13px] font-bold text-ink"><span aria-hidden="true" className="text-2xl leading-none">+</span>{t('owner.q_expense')}</Link>
+        <Link to="/kegs" className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-2xl bg-tealbg px-1 text-center text-[13px] font-bold text-tealink">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 4h12l-1 16H7z" /><path d="M6.5 9h11" /></svg>{t('owner.q_keg')}</Link>
+        <button type="button" aria-expanded={keep.open} onClick={() => setKeep({ ...keep, open: !keep.open, msg: null })} className="flex min-h-[76px] flex-col items-center justify-center gap-1 rounded-2xl bg-white px-1 text-center text-[13px] font-bold shadow-[0_1px_0_var(--color-line)]">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><rect x="3" y="7" width="18" height="12" rx="2" /><path d="M12 10v6M9 13h6" /></svg>{t('owner.q_keep')}</button>
+      </div>
+      {keep.open && (
+        <Card>
+          <span className="text-[15px] font-semibold">{t('owner.q_keep')}</span>
+          <span className="text-xs text-muted">{t('close.hint_safekeep')}</span>
+          <div className="grid grid-cols-2 gap-2">
+            <Field label={t('common.amount')}><input className={inputCls} inputMode="decimal" value={keep.amount} onChange={(e) => setKeep({ ...keep, amount: e.target.value })} /></Field>
+            <Field label={t('close.who')}>
+              <select className={inputCls} value={keep.holder} onChange={(e) => setKeep({ ...keep, holder: e.target.value })}>
+                <option value="">{t('common.choose')}</option>
+                {owners.map((o) => <option key={o.id} value={o.id}>{o.display_name}</option>)}
+                <option value="bank">{t('close.bank')}</option>
+              </select>
+            </Field>
+          </div>
+          <Button variant="primary" disabled={keep.busy} onClick={saveKeep}>{t('common.save')}</Button>
+        </Card>
+      )}
+      <Msg msg={keep.msg} />
+      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0) && (
         <Card tone="warn">
           <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
           {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
           {counts.leaves > 0 && <Link to="/team" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_leaves', { n: counts.leaves })}</span><b>›</b></Link>}
           {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
+          {counts.unpaid > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_unpaid', { n: counts.unpaid })}</span><b>›</b></Link>}
+          {counts.owed > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_owed', { n: counts.owed })}</span><b>›</b></Link>}
           {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}
           {counts.fixes > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_fixes')} ({counts.fixes})</span><b>›</b></Link>}
           {counts.mismatch > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mismatch')} ({counts.mismatch})</span><b>›</b></Link>}
@@ -191,9 +226,6 @@ export default function OwnerHome() {
         </Card>
       )}
 
-      <div className="grid grid-cols-2 gap-2">
-        {links.map((l) => <Link key={l.to} to={l.to} className="flex min-h-14 items-center justify-center rounded-[18px] bg-white shadow-[0_1px_0_var(--color-line)] px-3 text-center text-sm font-semibold">{l.label}</Link>)}
-      </div>
       <p className="text-xs text-muted">{t('owner.integrations')}</p>
     </Page>
   )

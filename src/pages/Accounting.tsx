@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
-import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, downloadCsv, loadMembers, type Member } from '../lib/db'
+import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, uploadPhoto, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 import { PosTab, loadPosMonth } from '../components/PosTab'
@@ -9,7 +9,7 @@ import { entityFor } from '../../supabase/functions/account-sync/logic'
 import { BalanceTab } from '../components/BalanceTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
-  category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | null
+  category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
   doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null }
 interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null }
@@ -22,19 +22,23 @@ function monthRange(m: string) {
   return { from: `${m}-01`, to: `${next}-01` }
 }
 
-/** จ่ายด้วย: โอน/บัตร หรือ เงินสดที่เจ้าของถือ (เลือกคน) */
+type Ch = 'cash' | 'transfer' | 'owner_cash' | 'partner'
+/** ช่องทางที่ต้องระบุคน: เงินสดที่เจ้าของถือ / หุ้นส่วนจ่ายก่อน */
+const needsWho = (c: string) => c === 'owner_cash' || c === 'partner'
+
+/** จ่ายด้วย: โอน/บัตร · เงินสดที่เจ้าของถือ (เลือกคน) · หุ้นส่วนจ่ายก่อน (ค้างคืน) */
 function PaidBy({ channel, holder, owners, income, onChange }: { channel: string; holder: string; owners: Member[]; income?: boolean
-  onChange: (channel: 'cash' | 'transfer' | 'owner_cash', holder: string) => void }) {
+  onChange: (channel: Ch, holder: string) => void }) {
   const { t } = useTranslation()
   const opts = income
     ? [{ value: 'transfer' as const, label: t('acct.ch_in_transfer') }, { value: 'cash' as const, label: t('acct.ch_in_cash') }]
-    : [{ value: 'transfer' as const, label: t('acct.ch_transfer') }, { value: 'owner_cash' as const, label: t('acct.ch_owner_cash') }]
+    : [{ value: 'transfer' as const, label: t('acct.ch_transfer') }, { value: 'owner_cash' as const, label: t('acct.ch_owner_cash') }, { value: 'partner' as const, label: t('acct.ch_partner') }]
   return (
     <>
-      <Seg label={income ? t('acct.received_by') : t('acct.channel')} value={channel as 'cash' | 'transfer' | 'owner_cash'} onChange={(v) => onChange(v, holder)} options={opts} />
-      {channel === 'owner_cash' && (
-        <Field label={t('acct.holder')} hint={t('acct.holder_hint')}>
-          <select className={inputCls} value={holder} onChange={(e) => onChange('owner_cash', e.target.value)}>
+      <Seg label={income ? t('acct.received_by') : t('acct.channel')} value={channel as Ch} onChange={(v) => onChange(v, holder)} options={opts} />
+      {needsWho(channel) && (
+        <Field label={channel === 'partner' ? t('acct.partner_who') : t('acct.holder')} hint={channel === 'partner' ? t('acct.partner_hint') : t('acct.holder_hint')}>
+          <select className={inputCls} value={holder} onChange={(e) => onChange(channel as Ch, e.target.value)}>
             <option value="">{t('common.choose')}</option>
             {owners.map((o) => <option key={o.id} value={o.id}>{o.display_name}</option>)}
           </select>
@@ -48,7 +52,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
   const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '', vat: '', has_tax_invoice: false, inv_hp: false, category: 'food',
-    channel: 'transfer' as 'cash' | 'transfer' | 'owner_cash', holder: '' })
+    channel: 'transfer' as Ch, holder: '' })
   const [lines, setLines] = useState<Line[]>([])
   const [linked, setLinked] = useState<{ id: string; cash_movement_id: string | null; source?: string } | null | undefined>(undefined)
   const [cands, setCands] = useState<{ id: string; cash_movement_id: string | null; amount: number; entry_date: string; description: string | null; category: string | null }[]>([])
@@ -98,17 +102,17 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   const post = async () => {
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
-    if (!amount || (f.channel === 'owner_cash' && !f.holder && !fromDrawer)) return
+    if (!amount || (needsWho(f.channel) && !f.holder && !fromDrawer)) return
     setBusy(true)
     const row = { entry_date: f.entry_date, direction: 'expense', amount, vat: f.vat ? Number(f.vat) : null,
       has_tax_invoice: f.has_tax_invoice, invoice_to_hp: f.inv_hp, category: f.category, vendor: f.vendor || null, doc_no: f.doc_no || null }
     // มีรายการบัญชีเงินสดจากลิ้นชักอยู่แล้ว → แก้รายการเดิม ไม่ลงซ้ำ
     let id = linked?.id ?? null
     let error = null
-    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: f.channel, holder_id: f.channel === 'owner_cash' ? f.holder : null }).eq('id', id))
+    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null }).eq('id', id))
     else {
       const res = await sb.from('ledger').insert({ ...row, description: r.note, source: 'receipt', receipt_id: r.id, channel: f.channel,
-        holder_id: f.channel === 'owner_cash' ? f.holder : null }).select('id').single()
+        holder_id: needsWho(f.channel) ? f.holder : null }).select('id').single()
       error = res.error; id = (res.data as { id: string } | null)?.id ?? null
     }
     if (!error && id && picked) await sb.from('ledger').update({ receipt_id: r.id }).eq('id', id)
@@ -158,7 +162,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       </label>
       <div className="grid grid-cols-2 gap-2">
         <Button disabled={busy} onClick={reject}>{t('acct.reject')}</Button>
-        <Button variant="primary" disabled={busy || !(Number(f.amount) || linesTotal(lines)) || (f.channel === 'owner_cash' && !f.holder && linked?.source !== 'cash_drawer')} onClick={post}>{t('acct.post')}</Button>
+        <Button variant="primary" disabled={busy || !(Number(f.amount) || linesTotal(lines)) || (needsWho(f.channel) && !f.holder && linked?.source !== 'cash_drawer')} onClick={post}>{t('acct.post')}</Button>
       </div>
     </div>
   )
@@ -269,7 +273,7 @@ async function exportForAccountant(from: string, to: string, label: string, ent:
   }
   const r2 = (n: number) => Math.round(n * 100) / 100
   const cat = (c: string | null) => t(`acct.c_${c ?? 'other'}`)
-  const ch = (e: Entry) => (e.channel ? t(`acct.ch_${e.channel}`) + (e.channel === 'owner_cash' ? ` (${owners.find((o) => o.id === e.holder_id)?.display_name ?? ''})` : '') : '')
+  const ch = (e: Entry) => (e.channel ? t(`acct.ch_${e.channel}`) + (needsWho(e.channel) ? ` (${owners.find((o) => o.id === e.holder_id)?.display_name ?? ''})` : '') : '')
   const entName = (e: Entry) => t(`acct.ent_${entOf(e)}`)
   const linesOf = (e: Entry) => { const own = lines.filter((l) => l.ledger_id === e.id); return own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id)) }
   const exp = entries.filter((e) => e.direction === 'expense'), inc = entries.filter((e) => e.direction === 'income')
@@ -535,32 +539,218 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
   )
 }
 
+/** รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน (ใบส่งของ C.O.D., ถังเบียร์ที่รับเข้า, ลงเองโดยไม่ระบุ) → เลือกแล้วกด ถูกต้อง */
+function UnpaidRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [c, setC] = useState<{ channel: Ch; holder: string }>({ channel: 'transfer', holder: '' })
+  const [busy, setBusy] = useState(false)
+  const ok = async () => {
+    setBusy(true)
+    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null }).eq('id', e.id)
+    setBusy(false)
+    if (!error) onDone()
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-2xl bg-field p-3">
+      <Row><span className="flex min-w-0 flex-col"><b className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}</b>
+        <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.s_${e.source}`)}{e.invoice_to_hp ? ` · ${t('acct.ent_hp')}` : ''}{e.description && e.vendor ? ` · ${e.description}` : ''}</span></span>
+        <b className="shrink-0">{fmtMoney(e.amount)}</b></Row>
+      <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ channel, holder })} />
+      <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder)} onClick={ok}>{t('acct.confirm_ok')}</Button>
+    </div>
+  )
+}
+
+/** หุ้นส่วนจ่ายไปก่อน → ค้างคืน จนกด "คืนแล้ว" */
+function OwedRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [how, setHow] = useState<'transfer' | 'cash'>('transfer')
+  const [open, setOpen] = useState(false)
+  const pay = async () => {
+    const { data: u } = await sb.auth.getUser()
+    const { error } = await sb.from('ledger').update({ reimbursed_at: new Date().toISOString(), reimbursed_by: u.user?.id ?? null, reimbursed_channel: how }).eq('id', e.id)
+    if (!error) onDone()
+  }
+  return (
+    <div className="flex flex-col gap-2 border-b border-warnline pb-2 last:border-0">
+      <Row><span className="flex min-w-0 flex-col"><span className="truncate text-sm font-semibold">{owners.find((o) => o.id === e.holder_id)?.display_name ?? '–'} · {e.vendor || e.description}</span>
+        <span className="text-xs">{fmtDate(e.entry_date)}</span></span>
+        <span className="flex shrink-0 items-center gap-2"><b>{fmtMoney(e.amount)}</b><Button small onClick={() => setOpen(!open)}>{t('acct.repaid')}</Button></span></Row>
+      {open && (
+        <div className="flex flex-col gap-2">
+          <Seg label={t('acct.repaid_how')} value={how} onChange={setHow} options={[{ value: 'transfer', label: t('acct.ch_transfer') }, { value: 'cash', label: t('acct.repaid_cash') }]} />
+          <Button variant="primary" onClick={pay}>{t('acct.repaid_confirm', { amount: fmtMoney(e.amount) })}</Button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+const BILLS = [
+  { k: 'elec', vendor: 'การไฟฟ้านครหลวง', cat: 'utilities' },
+  { k: 'water', vendor: 'การประปานครหลวง', cat: 'utilities' },
+  { k: 'net', vendor: 'ADVANCED MPAY CO.,LTD. (อินเทอร์เน็ต)', cat: 'utilities' },
+  { k: 'rent', vendor: 'นาย นิพนธ์ รัตนพยุงสถาพร (เจ้าของที่)', cat: 'rent' },
+  { k: 'sso', vendor: 'สำนักงานประกันสังคม', cat: 'wages' },
+  { k: 'coway', vendor: 'Coway', cat: 'utilities' },
+] as const
+type Kind = 'bill' | 'partner' | 'other'
+
+/** ลงรายจ่าย (เจ้าของ): บิลประจำ (จำค่าจากครั้งก่อน) · หุ้นส่วนเบิก · อื่น ๆ (รวมรายรับอื่น) */
+function NewEntry({ owners, onDone }: { owners: Member[]; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [kind, setKind] = useState<Kind>('bill')
+  const [bill, setBill] = useState('')
+  const blank = { entry_date: ymd(), direction: 'expense' as 'income' | 'expense', amount: '', category: 'other', vendor: '', description: '', doc_no: '', inv_hp: false, channel: 'transfer' as Ch, holder: '' }
+  const [mf, setMf] = useState(blank)
+  const [mLines, setMLines] = useState<Line[]>([])
+  const [file, setFile] = useState<File | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const pickKind = (k: Kind) => { setKind(k); setBill(''); setMsg(null); setMf({ ...blank, channel: k === 'partner' ? 'partner' : 'transfer' }) }
+  const pickBill = async (k: string) => {
+    const b = BILLS.find((x) => x.k === k)!
+    setBill(k)
+    // จำค่าจากครั้งก่อนของผู้รับเดียวกัน: ในนามห้าง + จ่ายจากไหน
+    const { data } = await sb.from('ledger').select('invoice_to_hp, channel, holder_id, amount').eq('vendor', b.vendor).eq('direction', 'expense').order('entry_date', { ascending: false }).limit(1)
+    const last = (data as { invoice_to_hp: boolean | null; channel: Ch | null; holder_id: string | null }[] | null)?.[0]
+    setMf((v) => ({ ...v, vendor: b.vendor, category: b.cat, inv_hp: last?.invoice_to_hp ?? v.inv_hp,
+      channel: last?.channel && last.channel !== 'cash' ? last.channel : 'transfer', holder: last?.holder_id ?? '' }))
+  }
+  const amount = Number(mf.amount) || linesTotal(mLines)
+  const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || !!bill) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
+  const save = async () => {
+    if (!ok) return
+    setBusy(true)
+    try {
+      let receiptId: string | null = null
+      if (file) {
+        const path = await uploadPhoto(file, 'receipts')
+        const { data: r, error } = await sb.from('receipts').insert({ photo_path: path, supplier_hint: mf.vendor || mf.description || null, vendor: mf.vendor || null, amount, kind: 'photo', status: 'posted' }).select('id').single()
+        if (error) throw error
+        receiptId = (r as { id: string }).id
+      }
+      const expense = mf.direction === 'expense'
+      const { data: ins, error } = await sb.from('ledger').insert({ entry_date: mf.entry_date, direction: mf.direction, amount, category: kind === 'partner' && mf.category === 'other' ? 'supplies' : mf.category,
+        vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: mf.channel, receipt_id: receiptId,
+        invoice_to_hp: expense && mf.inv_hp, holder_id: needsWho(mf.channel) ? mf.holder : null }).select('id').single()
+      if (error) throw error
+      if (mLines.length && await saveLedgerLines((ins as { id: string }).id, mLines)) throw new Error('lines')
+      setMsg({ ok: true, text: t('common.saved') })
+      setMf({ ...blank, channel: mf.channel, holder: kind === 'partner' ? mf.holder : '' }); setBill(''); setMLines([]); setFile(null)
+      onDone()
+    } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
+    setBusy(false)
+  }
+  return (
+    <Card>
+      <span className="text-[15px] font-semibold">{t('acct.new_title')}</span>
+      <div role="group" aria-label={t('acct.new_kind')} className="grid grid-cols-3 gap-1.5">
+        {(['bill', 'partner', 'other'] as const).map((k) => (
+          <button key={k} type="button" aria-pressed={kind === k} onClick={() => pickKind(k)}
+            className={`min-h-12 rounded-xl border-2 text-[13px] font-bold ${kind === k ? 'border-ink bg-ink text-white' : 'border-edge bg-white'}`}>{t(`acct.k_${k}`)}</button>
+        ))}
+      </div>
+      {kind === 'bill' && (
+        <>
+          <div className="grid grid-cols-3 gap-1.5">
+            {BILLS.map((b) => (
+              <button key={b.k} type="button" aria-pressed={bill === b.k} onClick={() => pickBill(b.k)}
+                className={`min-h-11 rounded-xl border-[1.5px] text-[13px] font-semibold ${bill === b.k ? 'border-amber bg-amberbg text-amberink' : 'border-edge bg-white'}`}>{t(`acct.b_${b.k}`)}</button>
+            ))}
+          </div>
+          <span className="text-xs text-muted">{t('acct.bill_hint')}</span>
+        </>
+      )}
+      {kind === 'partner' && (
+        <>
+          <Field label={t('acct.partner_who')}>
+            <select className={inputCls} value={mf.holder} onChange={(e) => setMf({ ...mf, holder: e.target.value })}>
+              <option value="">{t('common.choose')}</option>
+              {owners.map((o) => <option key={o.id} value={o.id}>{o.display_name}</option>)}
+            </select>
+          </Field>
+          <div className="grid grid-cols-2 gap-2.5">
+            <Field label={t('acct.partner_what')}><input className={inputCls} value={mf.description} placeholder={t('acct.partner_what_ph')} onChange={(e) => setMf({ ...mf, description: e.target.value })} /></Field>
+            <Field label={t('acct.vendor')}><input className={inputCls} value={mf.vendor} onChange={(e) => setMf({ ...mf, vendor: e.target.value })} /></Field>
+          </div>
+          <span className="text-xs text-muted">{t('acct.partner_hint')}</span>
+        </>
+      )}
+      {kind === 'other' && (
+        <>
+          <Seg label={t('acct.type')} value={mf.direction} onChange={(v) => setMf({ ...mf, direction: v, channel: 'transfer', holder: '' })} options={[{ value: 'expense', label: t('acct.expense') }, { value: 'income', label: t('acct.income') }]} />
+          <div className="grid grid-cols-2 gap-2.5">
+            <Field label={mf.direction === 'income' ? t('acct.payer') : t('acct.vendor')}><input className={inputCls} value={mf.vendor} onChange={(e) => setMf({ ...mf, vendor: e.target.value })} /></Field>
+            <Field label={t('acct.category')}>
+              <select className={inputCls} value={mf.category} onChange={(e) => setMf({ ...mf, category: e.target.value })}>{CATS.map((c) => <option key={c} value={c}>{t(`acct.c_${c}`)}</option>)}</select>
+            </Field>
+          </div>
+          <Field label={t('common.note')}><input className={inputCls} value={mf.description} onChange={(e) => setMf({ ...mf, description: e.target.value })} /></Field>
+        </>
+      )}
+      <div className="grid grid-cols-2 gap-2.5">
+        <Field label={t('common.amount')}><input className={inputCls} inputMode="decimal" value={mf.amount} placeholder={mLines.length ? String(linesTotal(mLines)) : ''} onChange={(e) => setMf({ ...mf, amount: e.target.value })} /></Field>
+        <Field label={t('common.date')}><input type="date" className={inputCls} value={mf.entry_date} onChange={(e) => setMf({ ...mf, entry_date: e.target.value })} /></Field>
+      </div>
+      <label className="flex min-h-14 cursor-pointer items-center justify-center rounded-xl border-2 border-dashed border-edge bg-field px-3 text-sm text-muted">
+        {file ? file.name : t('acct.photo_opt')}
+        <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+      </label>
+      {kind !== 'partner' && <PaidBy channel={mf.channel} holder={mf.holder} owners={owners} income={mf.direction === 'income'} onChange={(c, h) => setMf({ ...mf, channel: c, holder: h })} />}
+      {mf.direction === 'expense' && (
+        <label className="flex min-h-11 items-center gap-2 text-sm">
+          <input type="checkbox" className="h-5 w-5 accent-amberink" checked={mf.inv_hp} onChange={(e) => setMf({ ...mf, inv_hp: e.target.checked })} />{t('acct.inv_hp')}
+        </label>
+      )}
+      <details className="rounded-xl bg-field px-3 py-2">
+        <summary className="min-h-9 cursor-pointer text-sm font-semibold">{t('acct.more_detail')}</summary>
+        <div className="flex flex-col gap-2.5 pt-2">
+          <Field label={t('acct.doc_no')}><input className={inputCls} value={mf.doc_no} onChange={(e) => setMf({ ...mf, doc_no: e.target.value })} /></Field>
+          <LineEditor lines={mLines} onChange={setMLines} />
+        </div>
+      </details>
+      <Msg msg={msg} />
+      <Button variant="primary" disabled={busy || !ok} onClick={save}>{t('common.save')}{amount ? ` · ${fmtMoney(amount)}` : ''}</Button>
+    </Card>
+  )
+}
+
 export default function Accounting() {
   const { t } = useTranslation()
   const [month, setMonth] = useState(ymd().slice(0, 7))
   const [entries, setEntries] = useState<Entry[]>([])
   const [pending, setPending] = useState<Rcpt[]>([])
-  const [tab, setTab] = useState<'review' | 'manual' | 'pos' | 'cash' | 'bal'>(() => { const q = new URLSearchParams(window.location.search).get('tab'); return q === 'pos' || q === 'bal' ? q : 'review' })
-  const [mf, setMf] = useState({ entry_date: ymd(), direction: 'expense' as 'income' | 'expense', amount: '', vat: '', category: 'other', vendor: '', description: '', doc_no: '', inv_hp: false,
-    channel: 'transfer' as 'cash' | 'transfer' | 'owner_cash', holder: '' })
-  const [mLines, setMLines] = useState<Line[]>([])
+  const [unpaid, setUnpaid] = useState<Entry[]>([])
+  const [owed, setOwed] = useState<Entry[]>([])
+  const q = new URLSearchParams(window.location.search)
+  const [showNew, setShowNew] = useState(q.get('new') === '1')
+  const [tool, setTool] = useState<'' | 'pos' | 'cash' | 'bal'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bal' || x === 'cash' ? x : '' })
   const [owners, setOwners] = useState<Member[]>([])
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
+  const [showAll, setShowAll] = useState(false)
   useEffect(() => { loadMembers().then((ms) => setOwners(ms.filter((x) => x.role === 'owner'))) }, [])
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   const load = useCallback(async () => {
     const { from, to } = monthRange(month)
-    const [{ data: e }, { data: p }] = await Promise.all([
+    const [{ data: e }, { data: p }, { data: u }, ow] = await Promise.all([
       sb.from('ledger').select('*').gte('entry_date', from).lt('entry_date', to).order('entry_date', { ascending: false }),
       sb.from('receipts').select('*').eq('status', 'pending').order('created_at'),
+      sb.from('ledger').select('*').eq('direction', 'expense').is('channel', null).in('source', ['keg', 'manual', 'receipt']).gte('entry_date', '2026-11-01').order('entry_date'),
+      sb.from('ledger').select('*').eq('channel', 'partner').is('reimbursed_at', null).order('entry_date'),
     ])
-    const es = ((e as Entry[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) }))
+    const num = (xs: unknown) => ((xs as Entry[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) }))
+    const es = num(e)
     setEntries(es)
-    setPending((p as Rcpt[]) ?? [])
-    // รายการสินค้าของรายการบัญชีเดือนนี้ (ของรายการบัญชีเอง + ที่พนักงานกรอกตอนนำเงินออก)
+    const ps = (p as Rcpt[]) ?? []
+    setPending(ps)
+    // ใบรับของที่ยังรอตรวจ จะยืนยันพร้อมเลือกช่องทางในการ์ดใบเสร็จอยู่แล้ว → ไม่ซ้ำ
+    const pids = new Set(ps.map((x) => x.id))
+    setUnpaid(num(u).filter((x) => !x.receipt_id || !pids.has(x.receipt_id)))
+    setOwed(ow.error ? [] : num(ow.data))
+    // รายการสินค้าของรายการบัญชีเดือนนี้ (ของรายการบัญชีเอง + ที่พนักงานกรอกตอนจ่ายจากลิ้นชัก/รับของ)
     const ids = es.map((x) => x.id), mids = es.map((x) => x.cash_movement_id).filter(Boolean) as string[], rids = es.map((x) => x.receipt_id).filter(Boolean) as string[]
     const chunks = <T,>(xs: T[]) => Array.from({ length: Math.ceil(xs.length / 100) }, (_, i) => xs.slice(i * 100, i * 100 + 100))
     const res = await Promise.all([
@@ -574,96 +764,55 @@ export default function Accounting() {
 
   const income = entries.filter((e) => e.direction === 'income').reduce((s, e) => s + e.amount, 0)
   const expense = entries.filter((e) => e.direction === 'expense').reduce((s, e) => s + e.amount, 0)
-
   const linesOf = (e: Entry) => {
     const own = lines.filter((l) => l.ledger_id === e.id)
     return (own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id))).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
   }
   const ownerName = (id: string | null | undefined) => owners.find((o) => o.id === id)?.display_name ?? ''
-  const manualOk = !!(Number(mf.amount) || linesTotal(mLines)) && !(mf.channel === 'owner_cash' && !mf.holder)
-  const addManual = async () => {
-    if (!manualOk) return
-    setBusy(true)
-    const { data: ins, error } = await sb.from('ledger').insert({ entry_date: mf.entry_date, direction: mf.direction, amount: Number(mf.amount) || linesTotal(mLines), vat: mf.vat ? Number(mf.vat) : null,
-      category: mf.category, vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: mf.channel, invoice_to_hp: mf.direction === 'expense' && mf.inv_hp,
-      holder_id: mf.channel === 'owner_cash' ? mf.holder : null }).select('id').single()
-    const le = !error && ins ? await saveLedgerLines((ins as { id: string }).id, mLines) : null
-    setMsg(error || le ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('common.saved') })
-    if (!error) { setMf({ ...mf, amount: '', vat: '', vendor: '', description: '', doc_no: '' }); setMLines([]); load() }
-    setBusy(false)
-  }
-
-
   const [showExport, setShowExport] = useState(false)
   const exportCsv = () => downloadCsv(`taptale-ledger-${month}.csv`, [
     ['date', 'type', 'amount', 'vat', 'tax_invoice', 'category', 'vendor', 'description', 'source', 'channel'],
     ...entries.map((e) => [e.entry_date, e.direction, e.amount, e.vat, e.has_tax_invoice ? 'yes' : '', e.category, e.vendor, e.description, e.source, e.channel ?? '']),
   ])
+  const waiting = pending.length + unpaid.length
+  const shown = showAll ? entries : entries.slice(0, 30)
 
   return (
-    <Page title={t('acct.title')} back="/owner" right={<input type="month" aria-label={t('acct.month')} className="h-10 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
+    <Page title={t('acct.title')} right={<input type="month" aria-label={t('acct.month')} className="h-11 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
       <div className="grid grid-cols-3 gap-2">
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.income')}</span><b>{fmtMoney(income)}</b></Card>
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.expense')}</span><b>{fmtMoney(expense)}</b></Card>
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.net')}</span><b className={income - expense >= 0 ? 'text-ok' : 'text-bad'}>{fmtMoney(income - expense)}</b></Card>
       </div>
-      <Seg label={t('acct.mode')} value={tab} onChange={setTab} options={[
-        { value: 'review', label: `${t('acct.review')}${pending.length ? ` (${pending.length})` : ''}` }, { value: 'manual', label: t('acct.manual') }, { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }]} />
-      <Msg msg={msg} />
 
-      {tab === 'review' && (
-        <Card>
-          <span className="text-[15px] font-semibold">{t('acct.pending')}</span>
-          <span className="text-xs text-muted">{t('acct.ai_note')}</span>
-          {pending.length === 0 && <Empty>{t('acct.no_pending')}</Empty>}
-          {pending.map((r) => <ReceiptReview key={r.id} r={r} owners={owners} onDone={load} />)}
-        </Card>
-      )}
-
-      {tab === 'manual' && (
-        <Card>
-          <Seg label={t('acct.type')} value={mf.direction} onChange={(v) => setMf({ ...mf, direction: v, channel: 'transfer', holder: '' })} options={[{ value: 'expense', label: t('acct.expense') }, { value: 'income', label: t('acct.income') }]} />
-          <PaidBy channel={mf.channel} holder={mf.holder} owners={owners} income={mf.direction === 'income'} onChange={(c, h) => setMf({ ...mf, channel: c, holder: h })} />
-          <div className="grid grid-cols-2 gap-2.5">
-            <Field label={t('common.date')}><input type="date" className={inputCls} value={mf.entry_date} onChange={(e) => setMf({ ...mf, entry_date: e.target.value })} /></Field>
-            <Field label={t('common.amount')}><input className={inputCls} inputMode="decimal" value={mf.amount} placeholder={mLines.length ? String(linesTotal(mLines)) : ''} onChange={(e) => setMf({ ...mf, amount: e.target.value })} /></Field>
-            <Field label={t('acct.category')}>
-              <select className={inputCls} value={mf.category} onChange={(e) => setMf({ ...mf, category: e.target.value })}>{CATS.map((c) => <option key={c} value={c}>{t(`acct.c_${c}`)}</option>)}</select>
-            </Field>
-            <Field label="VAT"><input className={inputCls} inputMode="decimal" value={mf.vat} onChange={(e) => setMf({ ...mf, vat: e.target.value })} /></Field>
-          </div>
-          <div className="grid grid-cols-2 gap-2.5">
-            <Field label={mf.direction === 'income' ? t('acct.payer') : t('acct.vendor')}><input className={inputCls} value={mf.vendor} onChange={(e) => setMf({ ...mf, vendor: e.target.value })} /></Field>
-            <Field label={t('acct.doc_no')}><input className={inputCls} value={mf.doc_no} onChange={(e) => setMf({ ...mf, doc_no: e.target.value })} /></Field>
-          </div>
-          <Field label={t('common.note')}><input className={inputCls} value={mf.description} onChange={(e) => setMf({ ...mf, description: e.target.value })} /></Field>
-          {mf.direction === 'expense' && (
-            <label className="flex min-h-11 items-center gap-2 text-sm">
-              <input type="checkbox" className="h-5 w-5 accent-amberink" checked={mf.inv_hp} onChange={(e) => setMf({ ...mf, inv_hp: e.target.checked })} />{t('acct.inv_hp')}
-            </label>
-          )}
-          <LineEditor lines={mLines} onChange={setMLines} />
-          <Button variant="primary" disabled={busy || !manualOk} onClick={addManual}>{t('common.save')}</Button>
-        </Card>
-      )}
-
-      {tab === 'cash' && <CashTab month={month} owners={owners} />}
-
-      {tab === 'pos' && <PosTab month={month} />}
-      {tab === 'bal' && <BalanceTab />}
+      <Button variant="primary" onClick={() => setShowNew(!showNew)} aria-expanded={showNew}>{showNew ? t('acct.new_close') : `+ ${t('acct.new_title')}`}</Button>
+      {showNew && <NewEntry owners={owners} onDone={load} />}
 
       <Card>
-        <Row><span className="text-[15px] font-semibold">{t('acct.entries')}</span><span className="flex gap-1.5"><Button small onClick={exportCsv}>CSV</Button><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button></span></Row>
-        {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
+        <span className="text-[15px] font-semibold">{t('acct.waiting', { n: waiting })}</span>
+        {waiting === 0 && <Empty>{t('acct.no_pending')}</Empty>}
+        {pending.map((r) => <ReceiptReview key={r.id} r={r} owners={owners} onDone={load} />)}
+        {unpaid.map((e) => <UnpaidRow key={e.id} e={e} owners={owners} onDone={load} />)}
+      </Card>
+
+      {owed.length > 0 && (
+        <Card tone="warn">
+          <Row><span className="text-[15px] font-bold text-amberink">{t('acct.owed')}</span><b className="text-amberink">{fmtMoney(owed.reduce((s, e) => s + e.amount, 0))}</b></Row>
+          {owed.map((e) => <OwedRow key={e.id} e={e} owners={owners} onDone={load} />)}
+        </Card>
+      )}
+
+      <Card>
+        <span className="text-[15px] font-semibold">{t('acct.entries')}</span>
         {entries.length === 0 && <Empty>{t('common.none')}</Empty>}
-        {entries.map((e) => {
+        {shown.map((e) => {
           const ls = linesOf(e)
           return (
             <div key={e.id} className="flex flex-col gap-1.5 border-b border-line pb-2 last:border-0">
               <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}{e.doc_no ? ` · #${e.doc_no}` : ''}</span>
-                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${e.channel === 'owner_cash' ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
+                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${needsWho(e.channel) ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>
@@ -671,7 +820,21 @@ export default function Accounting() {
             </div>
           )
         })}
+        {!showAll && entries.length > 30 && <Button onClick={() => setShowAll(true)}>{t('acct.show_all', { n: entries.length })}</Button>}
       </Card>
+
+      <details className="rounded-[18px] bg-white px-4 py-3 shadow-[0_1px_0_var(--color-line)]" open={!!tool || showExport}>
+        <summary className="min-h-9 cursor-pointer text-[15px] font-semibold">{t('acct.tools')}</summary>
+        <div className="flex flex-col gap-3 pt-2">
+          <Seg label={t('acct.tools')} value={tool || 'none'} onChange={(v) => setTool(v === 'none' ? '' : v)} options={[
+            { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }, { value: 'none', label: '–' }]} />
+          <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button><Button small onClick={exportCsv}>CSV</Button></div>
+          {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
+        </div>
+      </details>
+      {tool === 'cash' && <CashTab month={month} owners={owners} />}
+      {tool === 'pos' && <PosTab month={month} />}
+      {tool === 'bal' && <BalanceTab />}
       <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
     </Page>
   )

@@ -18,6 +18,7 @@ import Kegs from './pages/Kegs'
 import EmptyKegs from './pages/EmptyKegs'
 import { MySchedule, Team } from './pages/Schedule'
 import ShiftClose from './pages/ShiftClose'
+import More from './pages/More'
 import Receipt from './pages/Receipt'
 import Accounting from './pages/Accounting'
 import Payroll from './pages/Payroll'
@@ -62,6 +63,7 @@ function Routed() {
         <Route path="/schedule" element={<MySchedule />} />
         <Route path="/shift-close" element={<ShiftClose />} />
         <Route path="/receipt" element={<Receipt />} />
+        <Route path="/more" element={<More />} />
         <Route path="/owner" element={O(<OwnerHome />)} />
         <Route path="/dashboard" element={O(<Dashboard />)} />
         <Route path="/users" element={O(<Users />)} />

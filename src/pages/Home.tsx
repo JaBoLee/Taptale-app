@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../lib/auth'
 import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, type ShiftType } from '../lib/db'
@@ -40,6 +40,7 @@ function ClockCard() {
   const [shift, setShift] = useState<ShiftType | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [unclosed, setUnclosed] = useState(false)
 
   const load = useCallback(async () => {
     if (!profile) return
@@ -52,6 +53,13 @@ function ClockCard() {
     setToday((att as Att[]) ?? [])
     const a = asg as { shift_code: string | null; status: string } | null
     setShift(a?.status === 'work' ? types.find((s) => s.code === a.shift_code) ?? null : null)
+    // ลงเวลาออกแล้วแต่ยังไม่ได้ส่งปิดกะ → แถบเตือนให้กลับไปปิดกะ
+    const atts = (att as Att[]) ?? []
+    const lastAtt = atts[atts.length - 1]
+    if (lastAtt?.kind === 'out') {
+      const { data: sc } = await sb.from('shift_closes').select('id').eq('profile_id', profile.id).gte('created_at', new Date(new Date(lastAtt.at).getTime() - 3 * 3600e3).toISOString()).limit(1)
+      setUnclosed(!sc?.length)
+    } else setUnclosed(false)
   }, [profile])
   useEffect(() => { load() }, [load])
 
@@ -96,6 +104,7 @@ function ClockCard() {
       <Button variant="primary" disabled={busy} onClick={clock}>
         {busy ? t('clock.locating') : nextKind === 'in' ? t('clock.clock_in') : t('clock.clock_out')}
       </Button>
+      {unclosed && <Link to="/shift-close" className="flex min-h-11 items-center justify-between rounded-xl bg-amber px-3.5 text-sm font-bold text-ink">{t('home.unclosed')}<span aria-hidden="true">›</span></Link>}
       <span className="text-xs text-herosub">{t('clock.gps_note')}</span>
     </Card>
   )
@@ -105,17 +114,12 @@ export default function Home() {
   const { t } = useTranslation()
   const { profile, signOut } = useAuth()
   const { data } = useStockData()
-  const [pending, setPending] = useState(0)
   const [emptyKegs, setEmptyKegs] = useState(0)
   const isOwner = profile?.role === 'owner' && profile.active
 
   useEffect(() => {
-    if (!profile?.active) return
+    if (!profile?.active || isOwner) return
     sb.from('kegs').select('id', { count: 'exact', head: true }).eq('status', 'empty').then(({ count }) => setEmptyKegs(count ?? 0))
-    if (isOwner) {
-      sb.from('profiles').select('id', { count: 'exact', head: true }).eq('active', false).is('approved_at', null)
-        .then(({ count }) => setPending(count ?? 0))
-    }
   }, [profile, isOwner])
 
   const header = (
@@ -143,6 +147,9 @@ export default function Home() {
     )
   }
 
+  // เจ้าของไม่ลงเวลา/ไม่ปิดกะ → หน้าแรกของเจ้าของคือ "วันนี้"
+  if (isOwner) return <Navigate to="/owner" replace />
+
   const unavailable = data ? data.menus.filter((m) => m.active && !menuAvailable(data, m)) : []
   const market = data?.suppliers.find((s) => s.kind === 'market')
   const marketList = data && market ? needList(data, market.id) : []
@@ -153,19 +160,17 @@ export default function Home() {
       <InstallApp />
       <ClockCard />
 
+      <Link to="/receipt" className="flex min-h-[76px] items-center gap-3.5 rounded-[18px] bg-amberbg p-4 text-ink">
+        <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] bg-amber">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 7l9-4 9 4-9 4-9-4z" /><path d="M3 7v10l9 4 9-4V7" /><path d="M12 11v10" /></svg>
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col"><b className="text-[17px]">{t('home.q_receive')}</b><span className="text-[13px] text-amberink">{t('home.q_receive_sub')}</span></span>
+        <span aria-hidden="true" className="text-2xl text-amberink">›</span>
+      </Link>
       <div className="grid grid-cols-2 gap-2.5">
-        <Tile to="/stock" tone="teal" label={t('nav.stock')} icon={<><path d="M21 8l-9-5-9 5 9 5 9-5z" /><path d="M3 8v8l9 5 9-5V8" /></>} />
-        <Tile to="/shift-close" tone="ink" label={t('home.q_close')} icon={<><rect x="3" y="6" width="18" height="13" rx="2" /><path d="M3 10h18M7 15h3" /></>} />
-        <Tile to="/receipt" tone="amber" label={t('home.q_receipt')} icon={<><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>} />
-        <Tile to="/stock/waste" tone="bad" label={t('home.q_waste')} icon={<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 13h10l1-13M9 7V4h6v3" /></>} />
+        <Tile to="/stock" tone="teal" label={t('home.q_count')} icon={<><path d="M9 4h6M9 4v3h6V4M6 6h12v15H6z" /><path d="M9 12l2 2 4-4" /></>} />
+        <Tile to="/kegs" tone="ink" label={t('home.q_kegs')} icon={<><path d="M6 4h12l-1 16H7z" /><path d="M6.5 9h11" /></>} />
       </div>
-
-      {isOwner && pending > 0 && (
-        <Link to="/users" className="flex min-h-12 items-center justify-between gap-3 rounded-[18px] bg-amberbg p-4 text-amberink">
-          <span className="text-sm font-semibold">{t('home.pending_owner', { count: pending })}</span>
-          <span className="text-sm font-semibold">{t('home.review')}</span>
-        </Link>
-      )}
 
       {unavailable.length > 0 && (
         <Card tone="bad">
@@ -187,7 +192,7 @@ export default function Home() {
               </div>
             )
           })}
-          <LinkButton to="/shift-close#drawer">{t('home.market_bought')}</LinkButton>
+          <LinkButton to="/receipt?pay=drawer">{t('home.market_bought')}</LinkButton>
           <span className="text-xs text-muted">{t('home.market_hint')}</span>
         </Card>
       )}
@@ -199,8 +204,6 @@ export default function Home() {
         </Link>
       )}
 
-      {isOwner && <LinkButton to="/owner" variant="primary">{t('home.owner_menu')}</LinkButton>}
-      <Button onClick={signOut}>{t('home.logout')}</Button>
     </main>
   )
 }

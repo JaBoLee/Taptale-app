@@ -16,7 +16,7 @@ export const CAT_TH: Record<string, string> = {
   transport: 'ค่าขนส่ง', marketing: 'การตลาด', repair: 'ซ่อมบำรุง', fees: 'ค่าธรรมเนียม', equipment: 'อุปกรณ์',
   sales: 'ยอดขาย', keg_sale: 'ขายถัง', other: 'อื่น ๆ',
 }
-export const CH_TH: Record<string, string> = { transfer: 'โอน/QR', cash: 'เงินสด', card: 'บัตร', mixed: 'จ่ายผสม', other: 'อื่น ๆ', owner_cash: 'เงินสดเจ้าของ' }
+export const CH_TH: Record<string, string> = { transfer: 'โอน/QR', cash: 'เงินสด', card: 'บัตร', mixed: 'จ่ายผสม', other: 'อื่น ๆ', owner_cash: 'เงินสดเจ้าของ', partner: 'หุ้นส่วนจ่ายก่อน' }
 
 /** หัวตารางของแท็บ POS (ตรงกับไฟล์ export ของ POS ทุกคอลัมน์ ให้วางได้ทันที) */
 export const POS_BILL_HEAD = ['เวลา', 'เลขที่คำสั่งซื้อ', 'เลขที่ใบเสร็จ', 'ช่องทาง', 'ช่องทางการขาย', 'ยอดขายรวม (฿)', 'ยอดขายสุทธิ (฿)', 'จำนวนก่อนหักภาษี (฿)',

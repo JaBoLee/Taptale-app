@@ -192,7 +192,7 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
   // ยืนยันแล้ว = ไม่ได้ผูกกับใบเสร็จที่ยังรอตรวจ · ยอดขายมาจาก POS (ไม่ใช้รายการ source pos เดิม)
   const led = ledAll.filter((e) => e.source !== 'pos' && !(e.receipt_id && rcp.get(e.receipt_id)?.status === 'pending'))
   const entOf = (e: Led): Entity => e.entity ?? (e.direction === 'expense' ? (e.invoice_to_hp ? 'hp' : 'iew') : entityFor(rulesRaw, e.channel ?? 'other', e.entry_date))
-  const sourceTh: Record<string, string> = { receipt: 'รับของ/ใบเสร็จ', manual: 'ลงเอง', cash_drawer: 'เงินลิ้นชัก (ปิดกะ)', keg_sale: 'ขายถัง', import: 'บัญชีเก่า' }
+  const sourceTh: Record<string, string> = { receipt: 'รับของ/ใบเสร็จ', manual: 'ลงเอง', cash_drawer: 'เงินลิ้นชัก', keg_sale: 'ขายถัง', import: 'บัญชีเก่า', keg: 'รับถังเบียร์' }
   const sorted = led.slice().sort((a, b) => (a.entry_date === b.entry_date ? (a.created_at < b.created_at ? 1 : -1) : a.entry_date < b.entry_date ? 1 : -1))
 
   const ledgerRows: unknown[][] = [['รหัส', 'วันที่', 'ประเภท', 'หมวด', 'ผู้ขาย / รายละเอียด', 'เลขที่', 'จำนวนเงิน', 'จ่าย/รับด้วย', 'ในนาม', 'ใบเสร็จในนามห้าง', 'ใครถือเงิน', 'บันทึกโดย', 'ที่มา', 'รูปใบเสร็จ']]
@@ -200,7 +200,7 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
     ledgerRows.push([e.id.slice(0, 8), e.entry_date, e.direction === 'income' ? 'รายรับ' : 'รายจ่าย', CAT_TH[e.category ?? 'other'] ?? e.category ?? '',
       [e.vendor, e.description].filter(Boolean).join(' · '), e.doc_no ?? '', r2(Number(e.amount)),
       e.source === 'cash_drawer' ? 'เงินสดลิ้นชัก' : CH_TH[e.channel ?? ''] ?? '', ENTITY_TH[entOf(e)], e.direction === 'expense' ? (e.invoice_to_hp ? 'ใช่' : '') : '',
-      e.channel === 'owner_cash' ? who(e.holder_id) : '', who(e.created_by), sourceTh[e.source] ?? e.source, e.receipt_id ? rcp.get(e.receipt_id)?.drive_url ?? '' : ''])
+      e.channel === 'owner_cash' || e.channel === 'partner' ? who(e.holder_id) : '', who(e.created_by), sourceTh[e.source] ?? e.source, e.receipt_id ? rcp.get(e.receipt_id)?.drive_url ?? '' : ''])
   }
   if (ledgerRows.length === 1) ledgerRows.push(['(ยังไม่มีรายการที่ยืนยันแล้ว)'])
 

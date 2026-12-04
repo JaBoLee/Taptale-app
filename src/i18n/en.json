@@ -34,11 +34,16 @@
     "q_waste": "Waste/loss",
     "unavailable": "Menu items unavailable",
     "market": "Buy at the market",
-    "market_bought": "Bought · record the purchase",
+    "market_bought": "Bought · record in Receive",
     "empty_kegs": "{{count}} empty keg(s) out back",
     "view": "View",
     "owner_menu": "Owner menu",
-    "market_hint": "Record it in Close shift → Take out → Fresh food with the items. Stock is added for you."
+    "market_hint": "Receive → paid from drawer → market, with items; stock is added for you",
+    "unclosed": "Shift not closed yet · tap to close",
+    "q_receive": "Receive goods",
+    "q_receive_sub": "Receipts · market · 7-11 · delivery",
+    "q_count": "Count stock",
+    "q_kegs": "Draft beer"
   },
   "lang": {
     "label": "Language"
@@ -123,7 +128,12 @@
     "kegs": "Draft",
     "recipes": "Recipes",
     "schedule": "Schedule",
-    "owner": "Owner"
+    "owner": "Owner",
+    "today": "Today",
+    "acct": "Accounts",
+    "dash": "Dashboard",
+    "more": "More",
+    "receive": "Receive"
   },
   "clock": {
     "today": "Today",
@@ -440,7 +450,7 @@
     "need_cash": "Enter cash at start and end",
     "saved": "Shift closed — thank you",
     "save": "Save shift close",
-    "drawer": "Take out / put in cash",
+    "drawer": "Paid from drawer this shift",
     "direction": "Direction",
     "out": "Take out",
     "in": "Put in",
@@ -468,7 +478,10 @@
     "from_owner": "Cash from owner (if any)",
     "from_none": "Not specified / shop change",
     "bank": "Bank deposit",
-    "after_clockout": "Clocked out ✓ Now close your shift: photo of the shift-close slip, totals and the cash count"
+    "after_clockout": "Clocked out ✓ Now close your shift: photo of the shift-close slip, totals and the cash count",
+    "no_moves": "Nothing paid from the drawer this shift",
+    "moves_from_receive": "Comes from the Receive page · forgot one? tap below",
+    "add_drawer": "Receive / paid from drawer"
   },
   "receipt": {
     "title": "Receipt photo",
@@ -490,7 +503,23 @@
     "need_amount": "Enter the amount or key in the items",
     "sent_goods": "Saved · stock added · waiting for owner check",
     "send_goods": "Save delivery",
-    "cash_hint": "Paid with drawer cash (e.g. market shopping)? Record it in"
+    "cash_hint": "Paid with drawer cash (e.g. market shopping)? Record it in",
+    "pay_how": "How was it paid",
+    "pay_bill": "Has a receipt",
+    "pay_bill_sub": "Makro · canned beer · delivered · not from drawer",
+    "pay_drawer": "Paid from drawer",
+    "pay_drawer_sub": "Market · 7-11 · delivery · taken from drawer",
+    "drawer_hint": "Enter what you bought: drawer cash, expense and stock are recorded · shows on shift close",
+    "tap_to_shoot_opt": "Tap to photo the bill (if any)",
+    "d_market": "Market",
+    "d_seven": "7-Eleven",
+    "d_delivery": "Delivery fee",
+    "d_other": "Other",
+    "bill_after": "Expense waits for an owner, who picks which account paid",
+    "drawer_after": "This amount comes out of the drawer",
+    "send_drawer": "Save · paid from drawer",
+    "sent_drawer": "Saved, {{amount}} taken from drawer",
+    "drawer_today": "Paid from drawer this shift"
   },
   "acct": {
     "title": "Accounts",
@@ -602,7 +631,37 @@
     "exp_entity": "Entity",
     "exp_all": "All",
     "exp_hp_hint": "Partnership = sales paid into the partnership account (per rules in Settings) + income marked as partnership · expenses with receipts in the partnership name",
-    "exp_iew_hint": "Iew = sales and income not paid into the partnership account · expenses with receipts not in the partnership name"
+    "exp_iew_hint": "Iew = sales and income not paid into the partnership account · expenses with receipts not in the partnership name",
+    "ch_partner": "Partner paid",
+    "partner_who": "Who paid",
+    "partner_hint": "Recorded as an expense and listed under Owed to partners until repaid",
+    "confirm_ok": "Confirm ✓",
+    "repaid": "Repaid",
+    "repaid_how": "Repaid by",
+    "repaid_cash": "Drawer cash",
+    "repaid_confirm": "Confirm repay {{amount}}",
+    "new_title": "Add expense",
+    "new_kind": "Type",
+    "new_close": "Close form",
+    "k_bill": "Regular bill",
+    "k_partner": "Partner claim",
+    "k_other": "Other",
+    "b_elec": "Electricity",
+    "b_water": "Water",
+    "b_net": "Internet",
+    "b_rent": "Rent",
+    "b_sso": "Social security",
+    "b_coway": "Coway",
+    "bill_hint": "Payee, category, partnership name and payment are remembered from last time · just enter amount + photo",
+    "partner_what": "What was bought",
+    "partner_what_ph": "e.g. coffee beans 1 kg",
+    "photo_opt": "Photo of receipt / slip (if any)",
+    "more_detail": "Receipt no. · items",
+    "waiting": "Waiting · {{n}}",
+    "owed": "Owed to partners",
+    "show_all": "Show all ({{n}})",
+    "tools": "More tools: POS · cash · balances · accountant export",
+    "s_keg": "Keg received"
   },
   "pay": {
     "title": "Payroll",
@@ -683,7 +742,14 @@
     "pos_mixed": "Mixed-payment bills to split",
     "pos_mismatch": "Days where POS ≠ shift close (7 days)",
     "l_dash": "Dashboard",
-    "pos_fixes": "Wrong-payment bills to match"
+    "pos_fixes": "Wrong-payment bills to match",
+    "keep_need": "Enter the amount and who took it",
+    "keep_saved": "Saved: {{who}} took {{amount}}",
+    "q_expense": "Add expense",
+    "q_keg": "Receive keg",
+    "q_keep": "Take cash from drawer",
+    "t_unpaid": "Expenses waiting for how paid ({{n}})",
+    "t_owed": "Owed to partners ({{n}})"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
@@ -957,5 +1023,15 @@
     "k_repay": "Loan repayment",
     "k_owner_out": "Owner withdrawal",
     "k_adjust": "Adjustment"
+  },
+  "more": {
+    "g_people": "People",
+    "g_shop": "Shop",
+    "g_system": "System",
+    "g_work": "Work",
+    "users_sub": "Approve new accounts · base pay",
+    "kegs_sub": "Receive kegs · cost goes to expenses automatically",
+    "schedule_sub": "Shifts · leave requests",
+    "close_sub": "Opens by itself after clock-out"
   }
 }
