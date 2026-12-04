@@ -661,7 +661,10 @@
     "owed": "Shop owes partners",
     "show_all": "Show all ({{n}})",
     "tools": "More tools: POS · cash · balances · accountant export",
-    "s_keg": "Keg received"
+    "s_keg": "Keg received",
+    "paid_on": "Date paid",
+    "paid_on_hint": "The day money actually left, used for balances · the entry keeps its delivery date",
+    "paid_on_short": "paid {{d}}"
   },
   "pay": {
     "title": "Payroll",

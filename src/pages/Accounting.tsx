@@ -10,7 +10,7 @@ import { BalanceTab } from '../components/BalanceTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
-  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null }
+  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null }
 interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null }
 
@@ -48,11 +48,17 @@ function PaidBy({ channel, holder, owners, income, onChange }: { channel: string
   )
 }
 
+/** วันที่จ่ายเงินจริง (ยอดคงเหลือหักตามวันนี้) · วันที่ของรายการยังเป็นวันที่ของมา */
+function PaidOn({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { t } = useTranslation()
+  return <Field label={t('acct.paid_on')} hint={t('acct.paid_on_hint')}><input type="date" className={inputCls} value={value} max={ymd()} onChange={(e) => onChange(e.target.value)} /></Field>
+}
+
 function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDone: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
   const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '', vat: '', has_tax_invoice: false, inv_hp: false, category: 'food',
-    channel: 'transfer' as Ch, holder: '' })
+    channel: 'transfer' as Ch, holder: '', paid_on: ymd() })
   const [lines, setLines] = useState<Line[]>([])
   const [linked, setLinked] = useState<{ id: string; cash_movement_id: string | null; source?: string } | null | undefined>(undefined)
   const [cands, setCands] = useState<{ id: string; cash_movement_id: string | null; amount: number; entry_date: string; description: string | null; category: string | null }[]>([])
@@ -109,10 +115,11 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     // มีรายการบัญชีเงินสดจากลิ้นชักอยู่แล้ว → แก้รายการเดิม ไม่ลงซ้ำ
     let id = linked?.id ?? null
     let error = null
-    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null }).eq('id', id))
+    const paidOn = f.channel === 'partner' ? null : f.paid_on || null
+    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: paidOn }).eq('id', id))
     else {
       const res = await sb.from('ledger').insert({ ...row, description: r.note, source: 'receipt', receipt_id: r.id, channel: f.channel,
-        holder_id: needsWho(f.channel) ? f.holder : null }).select('id').single()
+        holder_id: needsWho(f.channel) ? f.holder : null, paid_on: paidOn }).select('id').single()
       error = res.error; id = (res.data as { id: string } | null)?.id ?? null
     }
     if (!error && id && picked) await sb.from('ledger').update({ receipt_id: r.id }).eq('id', id)
@@ -152,6 +159,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       )}
       {r.kind === 'goods' && <span className="rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-xs font-semibold text-tealink">✓ {t('acct.goods_by_staff')}</span>}
       {linked !== undefined && linked?.source !== 'cash_drawer' && <PaidBy channel={f.channel} holder={f.holder} owners={owners} onChange={(c, h) => setF({ ...f, channel: c, holder: h })} />}
+      {linked !== undefined && linked?.source !== 'cash_drawer' && f.channel !== 'partner' && <PaidOn value={f.paid_on} onChange={(v) => setF({ ...f, paid_on: v })} />}
       {linked?.source === 'cash_drawer' && <span className="w-fit rounded-xl bg-tealbg px-3 py-1.5 text-xs font-bold text-tealink">{t('acct.from_drawer')}</span>}
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.inv_hp} onChange={(e) => setF({ ...f, inv_hp: e.target.checked })} />{t('acct.inv_hp')}
@@ -542,11 +550,12 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
 /** รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน (ใบส่งของ C.O.D., ถังเบียร์ที่รับเข้า, ลงเองโดยไม่ระบุ) → เลือกแล้วกด ถูกต้อง */
 function UnpaidRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: () => void }) {
   const { t } = useTranslation()
-  const [c, setC] = useState<{ channel: Ch; holder: string }>({ channel: 'transfer', holder: '' })
+  const [c, setC] = useState<{ channel: Ch; holder: string; paid_on: string }>({ channel: 'transfer', holder: '', paid_on: ymd() })
   const [busy, setBusy] = useState(false)
   const ok = async () => {
     setBusy(true)
-    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null }).eq('id', e.id)
+    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null,
+      paid_on: c.channel === 'partner' ? null : c.paid_on || null }).eq('id', e.id)
     setBusy(false)
     if (!error) onDone()
   }
@@ -555,7 +564,8 @@ function UnpaidRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: 
       <Row><span className="flex min-w-0 flex-col"><b className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}</b>
         <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.s_${e.source}`)}{e.invoice_to_hp ? ` · ${t('acct.ent_hp')}` : ''}{e.description && e.vendor ? ` · ${e.description}` : ''}</span></span>
         <b className="shrink-0">{fmtMoney(e.amount)}</b></Row>
-      <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ channel, holder })} />
+      <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ ...c, channel, holder })} />
+      {c.channel !== 'partner' && <PaidOn value={c.paid_on} onChange={(v) => setC({ ...c, paid_on: v })} />}
       <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder)} onClick={ok}>{t('acct.confirm_ok')}</Button>
     </div>
   )
@@ -566,9 +576,10 @@ function OwedRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: ()
   const { t } = useTranslation()
   const [how, setHow] = useState<'transfer' | 'cash'>('transfer')
   const [open, setOpen] = useState(false)
+  const [on, setOn] = useState(ymd())
   const pay = async () => {
     const { data: u } = await sb.auth.getUser()
-    const { error } = await sb.from('ledger').update({ reimbursed_at: new Date().toISOString(), reimbursed_by: u.user?.id ?? null, reimbursed_channel: how }).eq('id', e.id)
+    const { error } = await sb.from('ledger').update({ reimbursed_at: on === ymd() ? new Date().toISOString() : `${on}T12:00:00+07:00`, reimbursed_by: u.user?.id ?? null, reimbursed_channel: how }).eq('id', e.id)
     if (!error) onDone()
   }
   return (
@@ -579,6 +590,7 @@ function OwedRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: ()
       {open && (
         <div className="flex flex-col gap-2">
           <Seg label={t('acct.repaid_how')} value={how} onChange={setHow} options={[{ value: 'transfer', label: t('acct.ch_transfer') }, { value: 'cash', label: t('acct.repaid_cash') }]} />
+          <PaidOn value={on} onChange={setOn} />
           <Button variant="primary" onClick={pay}>{t('acct.repaid_confirm', { amount: fmtMoney(e.amount) })}</Button>
         </div>
       )}
@@ -813,7 +825,7 @@ export default function Accounting() {
               <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}{e.doc_no ? ` · #${e.doc_no}` : ''}</span>
-                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${needsWho(e.channel) ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
+                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${needsWho(e.channel) ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.paid_on && e.paid_on !== e.entry_date ? ` · ${t('acct.paid_on_short', { d: fmtDate(e.paid_on) })}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>
