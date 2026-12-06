@@ -258,18 +258,22 @@ const lineRows = (receiptId: string, lines: (AiLine & { item_id?: string | null 
     unit_price: Number(l.unit_price) || (Number(l.amount) || 0) / qty, amount: Number(l.amount) || 0, sort: i, to_stock: false, stock_qty: l.item_id ? qty : null }
 })
 
-/** รูปที่พนักงานส่งผ่านแอปแบบถ่ายรูปอย่างเดียว (ยังไม่มียอด/รายการ) → AI อ่านแล้วเติมให้ */
+/** รูปที่พนักงานส่งผ่านแอปที่ยังไม่มีรายการสินค้า (ถ่ายรูปอย่างเดียว หรือคีย์แค่ยอด) → AI อ่านแล้วเติมให้ */
 async function readAppPhotos(sb: SupabaseClient, limit: number) {
-  const { data } = await sb.from('receipts').select('id, photo_path, vendor, doc_no').in('kind', ['goods', 'photo']).eq('status', 'pending').is('amount', null).is('ocr', null)
+  const { data } = await sb.from('receipts').select('id, photo_path, vendor, doc_no, amount').in('kind', ['goods', 'photo']).eq('status', 'pending').is('ocr', null)
     .not('photo_path', 'is', null).order('created_at').limit(limit)
   let n = 0
-  for (const r of (data ?? []) as { id: string; photo_path: string; vendor: string | null; doc_no: string | null }[]) {
+  for (const r of (data ?? []) as { id: string; photo_path: string; vendor: string | null; doc_no: string | null; amount: number | null }[]) {
     const { count } = await sb.from('ledger_lines').select('id', { count: 'exact', head: true }).eq('receipt_id', r.id)
     if (count) continue
     const { data: blob } = await sb.storage.from('photos').download(r.photo_path)
     if (!blob) continue
     const a = await analyze(sb, await blob.arrayBuffer(), blob.type || 'image/jpeg', 'รูปที่พนักงานถ่ายตอนรับของเข้าร้าน')
-    await sb.from('receipts').update({ ocr: a.ocr, amount: a.total || null, vendor: r.vendor ?? (a.hist?.vendor ?? (a.vendor || null)),
+    // พนักงานคีย์ยอดไว้แล้ว → ใช้ยอดเดิม แต่เตือนถ้า AI อ่านได้ไม่เท่า
+    a.ocr.match = null // รูปจากแอป: รายจ่ายของบิลนี้ (ถ้ามี) ผูกกับ receipt_id อยู่แล้ว
+    const staff = Number(r.amount) || 0
+    if (staff && a.total && Math.abs(staff - a.total) > 1) a.ocr.warnings.push(`พนักงานกรอกยอด ${staff.toLocaleString()} แต่ AI อ่านได้ ${a.total.toLocaleString()} — ตรวจกับรูป`)
+    await sb.from('receipts').update({ ocr: a.ocr, amount: staff || a.total || null, vendor: r.vendor ?? (a.hist?.vendor ?? (a.vendor || null)),
       supplier_hint: r.vendor ?? (a.hist?.vendor ?? (a.vendor || null)), doc_no: r.doc_no ?? a.o.doc_no ?? null }).eq('id', r.id)
     if (a.lines.length) await sb.from('ledger_lines').insert(lineRows(r.id, a.lines))
     n++
