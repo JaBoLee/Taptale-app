@@ -20,7 +20,7 @@ function rangeOf(p: Preset, custom: { from: string; to: string }) {
   return custom
 }
 
-async function loadPeriod(from: string, to: string) {
+export async function loadPeriod(from: string, to: string) {
   const pos = await loadPosMonth(from, addDays(to, 1))
   const rows: Led[] = []
   for (let i = 0; ; i += 1000) { // บัญชีเก่ามีหลายพันแถว → ดึงทีละหน้า
@@ -42,7 +42,7 @@ async function loadPeriod(from: string, to: string) {
   return { pos, ledger, prov }
 }
 
-function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
+export function summarize(p: Awaited<ReturnType<typeof loadPeriod>>, view: View) {
   const days = p.pos.days
   const pick = (d: DayRow) => (view === 'all' ? d.received : view === 'hp' ? d.hp : d.iew)
   // ยอดชั่วคราว (ใบปิดกะ) ไม่รู้ช่องทาง → นับเฉพาะมุมมอง "รวม"

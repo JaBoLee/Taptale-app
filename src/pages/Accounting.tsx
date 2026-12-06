@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
+import { loadPeriod, summarize } from './Dashboard'
 import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, driveThumb, uploadPhoto, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
@@ -14,11 +15,19 @@ interface Entry { id: string; entry_date: string; direction: 'income' | 'expense
 interface Rcpt { id: string; photo_path: string | null; drive_file_id?: string | null; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null; drive_url?: string | null; ocr?: Ocr | null }
 /** ผลที่ AI อ่านจากบิลในโฟลเดอร์ Drive (Edge Function receipt-inbox) */
-interface Ocr { ai?: boolean; type?: 'receipt' | 'slip' | 'other'; date?: string; vat?: number; category?: string; buyer_is_partnership?: boolean; vendor_key?: string
+interface Ocr { ai?: boolean; type?: 'receipt' | 'slip' | 'other'; date?: string; vendor?: string; total?: number; vat?: number; category?: string; buyer_is_partnership?: boolean; vendor_key?: string
   warnings?: string[]; lines?: { code?: string; name: string; ai_name?: string; src?: string }[]
   slip?: { from_name?: string; from_account?: string; to_name?: string; to_account?: string; memo?: string; ref?: string; bank?: string }
   match?: { id: string; entry_date: string; amount: number; vendor: string | null; channel: string | null } | null
-  hist?: { vendor: string; category: string | null; invoice_to_hp: boolean | null } | null }
+  hist?: { vendor: string; category: string | null; invoice_to_hp: boolean | null } | null; ask?: string }
+
+/** ความคล้ายของชื่อ (bigram dice) ใช้เดาว่าสลิปจ่ายให้รายการไหน */
+function nameSim(a: string, b: string) {
+  const g = (x: string) => { const t = x.toLowerCase().replace(/[\s.,()\-_/]+/g, ''); const m = new Map<string, number>(); for (let i = 0; i < t.length - 1; i++) m.set(t.slice(i, i + 2), (m.get(t.slice(i, i + 2)) ?? 0) + 1); return m }
+  const A = g(a), B = g(b); let n = 0, ta = 0, tb = 0
+  A.forEach((v, k) => { ta += v; n += Math.min(v, B.get(k) ?? 0) }); B.forEach((v) => { tb += v })
+  return ta + tb ? (2 * n) / (ta + tb) : 0
+}
 
 const CATS = ['food', 'beer', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'marketing', 'repair', 'fees', 'equipment', 'sales', 'keg_sale', 'other']
 
@@ -71,6 +80,34 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     channel: 'transfer' as Ch, holder: '', paid_on: ai?.type === 'slip' && aiDate ? aiDate : ymd() })
   // บิล/สลิปจาก Drive ที่น่าจะเป็นของรายจ่ายเดิม → ผูกกับรายการเดิม ไม่ลงซ้ำ
   const [useMatch, setUseMatch] = useState(!!ai?.match)
+  // สลิป/บิลจ่ายเงิน: เลือกรายการค้างจ่ายที่เงินก้อนนี้จ่ายให้ (ถังเบียร์ที่ยังไม่จ่าย, หุ้นส่วนสำรองจ่าย ฯลฯ) — จ่ายหลายรายการในสลิปเดียวได้
+  type Open = { id: string; entry_date: string; amount: number; vendor: string | null; description: string | null; channel: string | null; kind: 'unpaid' | 'owed' }
+  const [opens, setOpens] = useState<Open[]>([])
+  const [ticks, setTicks] = useState<Set<string>>(new Set())
+  const [ask, setAsk] = useState(ai?.ask ?? '')
+  useEffect(() => {
+    if (!ai || ai.type === 'receipt') return
+    Promise.all([
+      sb.from('ledger').select('id, entry_date, amount, vendor, description, channel').eq('direction', 'expense').is('channel', null).in('source', ['keg', 'manual', 'receipt', 'import']).gte('entry_date', '2026-10-01').order('entry_date'),
+      sb.from('ledger').select('id, entry_date, amount, vendor, description, channel').eq('channel', 'partner').is('reimbursed_at', null).order('entry_date'),
+    ]).then(([u, o]) => {
+      const xs: Open[] = [...((u.data ?? []) as Open[]).map((x) => ({ ...x, amount: Number(x.amount), kind: 'unpaid' as const })),
+        ...((o.data ?? []) as Open[]).map((x) => ({ ...x, amount: Number(x.amount), kind: 'owed' as const }))].filter((x) => x.id !== ai.match?.id)
+      const to = ai.slip?.to_name ?? ai.vendor ?? r.vendor ?? ''
+      const total = Number(r.amount) || 0
+      xs.sort((a, b) => nameSim(b.vendor ?? '', to) - nameSim(a.vendor ?? '', to) || a.entry_date.localeCompare(b.entry_date))
+      setOpens(xs)
+      // เดาไว้ก่อน: รายการของผู้รับเงินคนนี้ที่รวมกันได้เท่ายอดสลิป (หรือรายการเดียวที่ยอดเท่ากัน)
+      if (ai.match) return
+      const same = xs.filter((x) => to && nameSim(x.vendor ?? '', to) >= 0.5)
+      const sumSame = same.reduce((n, x) => n + x.amount, 0)
+      const one = xs.find((x) => Math.abs(x.amount - total) <= 1)
+      if (same.length && Math.abs(sumSame - total) <= 1) setTicks(new Set(same.map((x) => x.id)))
+      else if (one) setTicks(new Set([one.id]))
+    })
+  }, [r.id])
+  const tickSum = opens.filter((x) => ticks.has(x.id)).reduce((n, x) => n + x.amount, 0)
+  const toggle = (id: string) => setTicks((s0) => { const s1 = new Set(s0); if (s1.has(id)) s1.delete(id); else s1.add(id); return s1 })
   const [lines, setLines] = useState<Line[]>([])
   const [linked, setLinked] = useState<{ id: string; cash_movement_id: string | null; source?: string } | null | undefined>(undefined)
   const [cands, setCands] = useState<{ id: string; cash_movement_id: string | null; amount: number; entry_date: string; description: string | null; category: string | null }[]>([])
@@ -140,8 +177,37 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (!error) { await learn(); await sb.from('receipts').update({ status: 'posted' }).eq('id', r.id) }
     setBusy(false); onDone()
   }
+  /** สลิปนี้จ่ายรายการค้างจ่ายที่ติ๊กไว้ → ใส่ช่องทาง/วันที่จ่าย/หลักฐานให้รายการเดิม ไม่ลงรายจ่ายซ้ำ · เงินที่เกิน = รายจ่ายใหม่ส่วนต่าง */
+  const postPays = async () => {
+    setBusy(true)
+    const { data: u } = await sb.auth.getUser()
+    const paidOn = f.paid_on || ymd()
+    let error = null
+    for (const x of opens.filter((o) => ticks.has(o.id))) {
+      const res = x.kind === 'owed'
+        ? await sb.from('ledger').update({ reimbursed_at: `${paidOn}T12:00:00+07:00`, reimbursed_by: u.user?.id ?? null, reimbursed_channel: f.channel === 'partner' ? 'transfer' : f.channel, evidence_url: r.drive_url ?? null }).eq('id', x.id)
+        : await sb.from('ledger').update({ channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: f.channel === 'partner' ? null : paidOn, evidence_url: r.drive_url ?? null, needs_check: null }).eq('id', x.id)
+      error = error ?? res.error
+    }
+    const amount = Number(f.amount) || 0
+    const rest = Math.round((amount - tickSum) * 100) / 100
+    if (!error && rest > 1) {
+      const res = await sb.from('ledger').insert({ entry_date: f.entry_date, direction: 'expense', amount: rest, category: f.category, vendor: f.vendor || null,
+        description: t('acct.pay_rest_desc'), source: 'receipt', receipt_id: r.id, channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null,
+        paid_on: f.channel === 'partner' ? null : paidOn, invoice_to_hp: f.inv_hp, evidence_url: r.drive_url ?? null })
+      error = res.error
+    }
+    if (!error) await sb.from('receipts').update({ status: 'posted', ocr: { ...(ai ?? {}), posted: { paid: [...ticks], rest } } }).eq('id', r.id)
+    setBusy(false); onDone()
+  }
+  const keepAsk = async () => {
+    setBusy(true)
+    await sb.from('receipts').update({ ocr: { ...(ai ?? {}), ask: ask.trim() || t('acct.ask_default') } }).eq('id', r.id)
+    setBusy(false); onDone()
+  }
   const post = async () => {
     if (ai?.match && useMatch) return postMatch()
+    if (ticks.size) return postPays()
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
     if (!amount || (needsWho(f.channel) && !f.holder && !fromDrawer)) return
@@ -182,6 +248,28 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
           <input type="checkbox" className="mt-0.5 h-5 w-5" checked={useMatch} onChange={(e) => setUseMatch(e.target.checked)} />
           <span>{t(ai.type === 'slip' ? 'acct.ai_match_slip' : 'acct.ai_match_rcpt', { v: ai.match.vendor ?? '–', d: fmtDate(ai.match.entry_date), a: fmtMoney(ai.match.amount) })}</span>
         </label>
+      )}
+      {ai && ai.type !== 'receipt' && !(ai.match && useMatch) && opens.length > 0 && (
+        <div className="flex flex-col gap-1.5 rounded-xl border-[1.5px] border-line bg-paper p-3">
+          <b className="text-sm">{t('acct.pay_for_q')}</b>
+          <span className="text-xs text-muted">{t('acct.pay_for_hint')}</span>
+          {opens.slice(0, 12).map((x) => (
+            <label key={x.id} className="flex min-h-11 items-center gap-2 text-sm">
+              <input type="checkbox" className="h-5 w-5 accent-amberink" checked={ticks.has(x.id)} onChange={() => toggle(x.id)} />
+              <span className="flex-1">{fmtDate(x.entry_date)} · {x.vendor ?? '–'}{x.description ? ` · ${x.description}` : ''}{x.kind === 'owed' ? ` · ${t('acct.pay_owed')}` : ''}</span>
+              <b>{fmtMoney(x.amount)}</b>
+            </label>
+          ))}
+          {ticks.size > 0 && <span className={`text-xs font-semibold ${Math.abs((Number(f.amount) || 0) - tickSum) <= 1 ? 'text-ok' : 'text-amberink'}`}>
+            {t('acct.pay_sum', { a: fmtMoney(tickSum), s: fmtMoney(Number(f.amount) || 0) })}{(Number(f.amount) || 0) - tickSum > 1 ? ` · ${t('acct.pay_rest', { r: fmtMoney((Number(f.amount) || 0) - tickSum) })}` : ''}</span>}
+        </div>
+      )}
+      {ai && ai.type !== 'receipt' && (
+        <div className="flex flex-col gap-1.5 rounded-xl bg-field p-3">
+          {ai.ask && <span className="text-xs font-semibold text-amberink">❓ {t('acct.ask_saved')}: {ai.ask}</span>}
+          <Field label={t('acct.ask_q')}><input className={inputCls} value={ask} placeholder={t('acct.ask_ph')} onChange={(e) => setAsk(e.target.value)} /></Field>
+          <Button small disabled={busy} onClick={keepAsk}>{t('acct.ask_keep')}</Button>
+        </div>
       )}
       {url ? <a href={r.photo_path ? url : r.drive_url ?? url} target="_blank" rel="noreferrer"><img src={url} alt={t('acct.receipt_photo')} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a> : <div className="h-40 rounded-lg bg-paper" />}
       <div className="grid grid-cols-2 gap-2.5">
@@ -866,9 +954,19 @@ export default function Accounting() {
     setLines([...new Map(res.flatMap((r) => (r.data as LineRow[]) ?? []).map((l) => [l.id, l])).values()])
   }, [month])
   useEffect(() => { load() }, [load])
+  // สรุปเดือน: คิดแบบเดียวกับแดชบอร์ด (ยอดขาย POS + ยอดชั่วคราวจากใบปิดกะ + ยอดขายบัญชีเก่า + รายรับอื่น)
+  const [sum, setSum] = useState<{ sales: number; otherInc: number; expense: number } | null>(null)
+  useEffect(() => {
+    let live = true
+    const { from, to } = monthRange(month)
+    const end = addDays(to, -1) < ymd() ? addDays(to, -1) : ymd()
+    setSum(null)
+    loadPeriod(from, end).then((p) => { if (live) { const x = summarize(p, 'all'); setSum({ sales: x.sales, otherInc: x.otherInc, expense: x.expense }) } })
+    return () => { live = false }
+  }, [month, entries])
 
-  const income = entries.filter((e) => e.direction === 'income').reduce((s, e) => s + e.amount, 0)
-  const expense = entries.filter((e) => e.direction === 'expense').reduce((s, e) => s + e.amount, 0)
+  const income = sum ? sum.sales + sum.otherInc : entries.filter((e) => e.direction === 'income').reduce((s, e) => s + e.amount, 0)
+  const expense = sum ? sum.expense : entries.filter((e) => e.direction === 'expense').reduce((s, e) => s + e.amount, 0)
   const linesOf = (e: Entry) => {
     const own = lines.filter((l) => l.ledger_id === e.id)
     return (own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id))).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
@@ -885,7 +983,7 @@ export default function Accounting() {
   return (
     <Page title={t('acct.title')} right={<input type="month" aria-label={t('acct.month')} className="h-11 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
       <div className="grid grid-cols-3 gap-2">
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.income')}</span><b>{fmtMoney(income)}</b></Card>
+        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.income')}</span><b>{fmtMoney(income)}</b>{sum && <span className="text-[11px] text-muted">{t('acct.inc_split', { s: fmtMoney(sum.sales), o: fmtMoney(sum.otherInc) })}</span>}</Card>
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.expense')}</span><b>{fmtMoney(expense)}</b></Card>
         <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.net')}</span><b className={income - expense >= 0 ? 'text-ok' : 'text-bad'}>{fmtMoney(income - expense)}</b></Card>
       </div>

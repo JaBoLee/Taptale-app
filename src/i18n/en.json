@@ -686,7 +686,19 @@
     "inbox_nokey": "No AI key yet (ANTHROPIC_API_KEY) · app photos were sent to Drive",
     "inbox_none": "No new bills · bills already read are under Waiting above",
     "inbox_done2": "AI read {{n}} (app {{a}} · Drive {{d}}) · failed {{f}} · confirm them under Waiting above",
-    "inbox_open": "Open the inbox folder the system reads"
+    "inbox_open": "Open the inbox folder the system reads",
+    "inc_split": "Sales {{s}} · other {{o}}",
+    "pay_for_q": "What does this slip pay for? (tick open items)",
+    "pay_for_hint": "Tick one or more · ticked items become paid, no duplicate expense · if none fit, leave unticked and fill a new expense below",
+    "pay_owed": "repay partner",
+    "pay_sum": "Ticked {{a}} · slip {{s}}",
+    "pay_rest": "extra {{r}} becomes a new expense (category below)",
+    "pay_rest_desc": "Slip remainder",
+    "ask_q": "Not sure what it's for? Note a question for the partner",
+    "ask_ph": "e.g. what was the 2,477 transfer for",
+    "ask_keep": "Keep to ask later (not posted)",
+    "ask_saved": "To ask",
+    "ask_default": "Unknown purpose"
   },
   "pay": {
     "title": "Payroll",
