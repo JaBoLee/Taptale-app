@@ -370,7 +370,7 @@ Deno.serve(async (req) => {
     const files = (list.files ?? []) as Parameters<typeof processFile>[2][]
     ;(res as Record<string, unknown>).found = files.length
     // โทเคนแบบ drive.file มองไม่เห็นไฟล์ที่คนอื่น/แอปอื่นอัปโหลด → แจ้งให้เห็น
-    if (!/auth\/drive(\s|$)/.test(tokenScope)) res.errors.push(`โทเคน Google ไม่มีสิทธิ์ Drive เต็ม (scope: ${tokenScope || '?'}) — มองไม่เห็นไฟล์ที่อัปโหลดเอง ต้องสร้างโทเคนใหม่`)
+    if (!/auth\/drive(\s|$|\))/.test(tokenScope + ' ')) res.errors.push(`โทเคน Google ไม่มีสิทธิ์ Drive เต็ม (scope: ${tokenScope || '?'}) — มองไม่เห็นไฟล์ที่อัปโหลดเอง ต้องสร้างโทเคนใหม่`)
     res.left = Math.max(0, files.length - MAX_PER_RUN)
     for (const f of files.slice(0, MAX_PER_RUN)) {
       try {
