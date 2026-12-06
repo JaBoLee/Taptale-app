@@ -16,6 +16,7 @@ const MAX_PER_RUN = 25
 const DRIVE = 'https://www.googleapis.com/drive/v3/files'
 
 // ───────── Google ─────────
+let tokenScope = ''
 async function googleToken(): Promise<string> {
   const res = await fetch('https://oauth2.googleapis.com/token', {
     method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
@@ -367,6 +368,9 @@ Deno.serve(async (req) => {
     const q = encodeURIComponent(`'${folders.inbox}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/pdf')`)
     const list = await g(gt, `${DRIVE}?q=${q}&orderBy=createdTime&pageSize=100&fields=files(id,name,mimeType,webViewLink,thumbnailLink,size,createdTime)`)
     const files = (list.files ?? []) as Parameters<typeof processFile>[2][]
+    ;(res as Record<string, unknown>).found = files.length
+    // โทเคนแบบ drive.file มองไม่เห็นไฟล์ที่คนอื่น/แอปอื่นอัปโหลด → แจ้งให้เห็น
+    if (!/auth\/drive(\s|$)/.test(tokenScope)) res.errors.push(`โทเคน Google ไม่มีสิทธิ์ Drive เต็ม (scope: ${tokenScope || '?'}) — มองไม่เห็นไฟล์ที่อัปโหลดเอง ต้องสร้างโทเคนใหม่`)
     res.left = Math.max(0, files.length - MAX_PER_RUN)
     for (const f of files.slice(0, MAX_PER_RUN)) {
       try {
@@ -375,7 +379,7 @@ Deno.serve(async (req) => {
       } catch (e) { res.failed++; res.errors.push(`${f.name}: ${String(e).slice(0, 200)}`) }
     }
     await sb.from('app_settings').upsert({ key: 'receipt_inbox_last', value: { at: new Date().toISOString(), ...res }, updated_at: new Date().toISOString() })
-    return json({ ok: true, ...res, folders })
+    return json({ ok: true, ...res, folders, scope: tokenScope })
   } catch (e) {
     console.error(e)
     return json({ error: 'inbox_failed', detail: String(e).slice(0, 300), ...res }, 500)

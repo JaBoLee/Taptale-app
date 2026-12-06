@@ -787,6 +787,8 @@ function InboxPanel({ onDone }: { onDone: () => void }) {
   const [n, setN] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [inbox, setInbox] = useState<string | null>(null)
+  useEffect(() => { sb.from('app_settings').select('value').eq('key', 'google').maybeSingle().then(({ data }) => setInbox((data as { value?: { inbox_folder_id?: string } } | null)?.value?.inbox_folder_id ?? null)) }, [])
   const load = useCallback(async () => {
     const [{ data }, { count }] = await Promise.all([
       sb.from('app_settings').select('value').eq('key', 'receipt_inbox_last').maybeSingle(),
@@ -798,9 +800,11 @@ function InboxPanel({ onDone }: { onDone: () => void }) {
   const run = async () => {
     setBusy(true); setMsg(null)
     const { data, error } = await sb.functions.invoke('receipt-inbox', { body: {} })
-    const r = data as { read?: number; app_read?: number; failed?: number; note?: string; errors?: string[] } | null
+    const r = data as { read?: number; app_read?: number; failed?: number; note?: string; errors?: string[]; found?: number; folders?: { inbox?: string } } | null
+    if (r?.folders?.inbox) setInbox(r.folders.inbox)
     const tot = (r?.read ?? 0) + (r?.app_read ?? 0)
     setMsg(error || !r ? { ok: false, text: t('acct.inbox_failed') } : r.note === 'no_ai_key' ? { ok: false, text: t('acct.inbox_nokey') }
+      : r.errors?.length ? { ok: false, text: r.errors.slice(0, 3).join(' · ') }
       : tot === 0 && !r.failed ? { ok: true, text: t('acct.inbox_none') }
       : { ok: !r.failed, text: t('acct.inbox_done2', { n: tot, a: r.app_read ?? 0, d: r.read ?? 0, f: r.failed ?? 0 }) })
     setBusy(false); load(); onDone()
@@ -809,6 +813,7 @@ function InboxPanel({ onDone }: { onDone: () => void }) {
     <div className="flex flex-col gap-1.5 rounded-xl bg-field p-3 text-xs text-ink2">
       <b className="text-sm text-ink">{t('acct.inbox_title')}</b>
       <span>{t('acct.inbox_hint')}</span>
+      {inbox && <a href={`https://drive.google.com/drive/folders/${inbox}`} target="_blank" rel="noreferrer" className="font-semibold text-ink underline">{t('acct.inbox_open')}</a>}
       <span>{t('acct.inbox_month', { n })}{last?.at ? ` · ${t('acct.inbox_last', { at: fmtDateTime(last.at), n: (last.read ?? 0) + (last.app_read ?? 0) })}` : ''}{last?.left ? ` · ${t('acct.inbox_left', { n: last.left })}` : ''}</span>
       {(last?.errors ?? []).slice(0, 3).map((e, i) => <span key={i} className="text-bad">⚠ {e}</span>)}
       <Msg msg={msg} />

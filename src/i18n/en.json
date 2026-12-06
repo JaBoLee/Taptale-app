@@ -685,7 +685,8 @@
     "inbox_failed": "Failed, try again",
     "inbox_nokey": "No AI key yet (ANTHROPIC_API_KEY) · app photos were sent to Drive",
     "inbox_none": "No new bills · bills already read are under Waiting above",
-    "inbox_done2": "AI read {{n}} (app {{a}} · Drive {{d}}) · failed {{f}} · confirm them under Waiting above"
+    "inbox_done2": "AI read {{n}} (app {{a}} · Drive {{d}}) · failed {{f}} · confirm them under Waiting above",
+    "inbox_open": "Open the inbox folder the system reads"
   },
   "pay": {
     "title": "Payroll",
