@@ -1,5 +1,5 @@
 // Edge Function: อ่านบิล/สลิปจากโฟลเดอร์ Google Drive "บิลรอลงบัญชี" ด้วย AI → รอเจ้าของยืนยันในหน้าบัญชี
-// 1) รูปใบเสร็จจากแอปพนักงานที่ยังไม่อยู่ใน Drive → อัปโหลดเข้า "บิลลงบัญชีแล้ว" (พนักงานลงบัญชีไว้แล้ว ไม่ต้องอ่าน)
+// 1) รูปใบเสร็จจากแอปที่ยังไม่อยู่ใน Drive → อัปโหลดเข้า "บิลลงบัญชีแล้ว" · รูปที่พนักงานส่งแบบถ่ายรูปอย่างเดียว → AI อ่านเติมยอด/รายการ
 // 2) ไฟล์ใหม่ใน "บิลรอลงบัญชี" → ย่อรูป → Claude Haiku อ่าน 1 ครั้ง → receipts (kind inbox, pending) + รายการสินค้า → ย้ายไป "บิลลงบัญชีแล้ว"
 //    ร้านประจำ: ชื่อสินค้าใช้จากรหัสที่เคยยืนยัน (sku_map) หรือชื่อที่เคยซื้อที่ใกล้เคียง · สลิป: จับคู่กับรายจ่ายที่ยังไม่จ่าย (ไม่ลงซ้ำ)
 // secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive), ANTHROPIC_API_KEY · ไม่บังคับ: AI_MODEL
@@ -214,6 +214,58 @@ function toB64(buf: ArrayBuffer) {
   return btoa(s)
 }
 
+/** อ่านรูป → ข้อมูลบิล + รายการสินค้าที่จับคู่แล้ว (ใช้ทั้งไฟล์จาก Drive และรูปที่พนักงานส่งผ่านแอป) */
+async function analyze(sb: SupabaseClient, buf: ArrayBuffer, mime: string, hint: string) {
+  const { out: o, usage } = await readImage(toB64(buf), mime, hint)
+  const warns: string[] = []
+  if (o.note) warns.push(o.note)
+  if ((o.confidence ?? 1) < 0.7) warns.push('AI ไม่มั่นใจยอด/วันที่ — ตรวจกับรูป')
+  const isSlip = o.type === 'slip'
+  let total = Number(o.total) || 0
+  const vendor = (isSlip ? o.slip?.to_name || o.vendor : o.vendor) ?? ''
+  const vk = vendorKey(vendor)
+  const lines = isSlip ? [] : await mapLines(sb, vk, vendor, o.lines ?? [], warns)
+  const sum = Math.round(lines.reduce((s, l) => s + (Number(l.amount) || 0), 0) * 100) / 100
+  if (lines.length && total && Math.abs(sum - total) > 1) warns.push(`รวมรายการ ${sum.toLocaleString()} ไม่เท่ายอดชำระ ${total.toLocaleString()} (อาจมีส่วนลด/VAT แยก)`)
+  if (!total && sum) total = sum
+  if (isSlip && o.slip?.ref) {
+    const { data: dup } = await sb.from('receipts').select('id').eq('ocr->slip->>ref', o.slip.ref).limit(1)
+    if (dup?.length) warns.push('สลิปนี้เคยส่งมาแล้ว (เลขที่รายการซ้ำ) — ปฏิเสธได้')
+  }
+  const match = o.type === 'other' ? null : await findMatch(sb, o, total)
+  const hist = await history(sb, vendor)
+  const ocr = { ai: true, ...o, total, vendor_key: vk, warnings: warns,
+    lines: lines.map((l) => ({ code: l.code, name: l.name, ai_name: (l as { ai_name?: string }).ai_name, src: l.src })),
+    match: match ? { id: match.id, entry_date: match.entry_date, amount: Number(match.amount), vendor: match.vendor, channel: match.channel } : null,
+    hist: hist ? { vendor: hist.vendor, category: hist.category, invoice_to_hp: hist.invoice_to_hp } : null,
+    usage: { in: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0, cache: usage.cache_read_input_tokens ?? 0 } }
+  return { o, ocr, total, vendor, hist, lines, isSlip }
+}
+const lineRows = (receiptId: string, lines: (AiLine & { item_id?: string | null })[]) => lines.map((l, i) => {
+  const qty = Number(l.qty) > 0 ? Number(l.qty) : 1
+  return { receipt_id: receiptId, item_id: l.item_id ?? null, description: String(l.name ?? '').slice(0, 200) || '-', qty, unit: null,
+    unit_price: Number(l.unit_price) || (Number(l.amount) || 0) / qty, amount: Number(l.amount) || 0, sort: i, to_stock: false, stock_qty: l.item_id ? qty : null }
+})
+
+/** รูปที่พนักงานส่งผ่านแอปแบบถ่ายรูปอย่างเดียว (ยังไม่มียอด/รายการ) → AI อ่านแล้วเติมให้ */
+async function readAppPhotos(sb: SupabaseClient, limit: number) {
+  const { data } = await sb.from('receipts').select('id, photo_path, vendor, doc_no').in('kind', ['goods', 'photo']).eq('status', 'pending').is('amount', null).is('ocr', null)
+    .not('photo_path', 'is', null).order('created_at').limit(limit)
+  let n = 0
+  for (const r of (data ?? []) as { id: string; photo_path: string; vendor: string | null; doc_no: string | null }[]) {
+    const { count } = await sb.from('ledger_lines').select('id', { count: 'exact', head: true }).eq('receipt_id', r.id)
+    if (count) continue
+    const { data: blob } = await sb.storage.from('photos').download(r.photo_path)
+    if (!blob) continue
+    const a = await analyze(sb, await blob.arrayBuffer(), blob.type || 'image/jpeg', 'รูปที่พนักงานถ่ายตอนรับของเข้าร้าน')
+    await sb.from('receipts').update({ ocr: a.ocr, amount: a.total || null, vendor: r.vendor ?? (a.hist?.vendor ?? (a.vendor || null)),
+      supplier_hint: r.vendor ?? (a.hist?.vendor ?? (a.vendor || null)), doc_no: r.doc_no ?? a.o.doc_no ?? null }).eq('id', r.id)
+    if (a.lines.length) await sb.from('ledger_lines').insert(lineRows(r.id, a.lines))
+    n++
+  }
+  return n
+}
+
 async function processFile(gt: string, sb: SupabaseClient, f: { id: string; name: string; mimeType: string; webViewLink: string; thumbnailLink?: string; size?: string; createdTime: string }, folders: { inbox: string; done: string }) {
   // ไฟล์นี้อ่านไปแล้ว (เช่น ย้ายไม่สำเร็จรอบก่อน) → ย้ายอย่างเดียว
   const { data: seen } = await sb.from('receipts').select('id').eq('drive_file_id', f.id).limit(1)
@@ -233,44 +285,19 @@ async function processFile(gt: string, sb: SupabaseClient, f: { id: string; name
   if (!buf) return 'unreadable'
   if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'].includes(mime)) mime = 'image/jpeg'
 
-  const { out: o, usage } = await readImage(toB64(buf), mime, `ไฟล์: ${f.name}`)
-  const warns: string[] = []
-  if (o.note) warns.push(o.note)
-  if ((o.confidence ?? 1) < 0.7) warns.push('AI ไม่มั่นใจยอด/วันที่ — ตรวจกับรูป')
-  const isSlip = o.type === 'slip'
-  let total = Number(o.total) || 0
-  const vendor = (isSlip ? o.slip?.to_name || o.vendor : o.vendor) ?? ''
-  const vk = vendorKey(vendor)
-  const lines = isSlip ? [] : await mapLines(sb, vk, vendor, o.lines ?? [], warns)
-  const sum = Math.round(lines.reduce((s, l) => s + (Number(l.amount) || 0), 0) * 100) / 100
-  if (lines.length && total && Math.abs(sum - total) > 1) warns.push(`รวมรายการ ${sum.toLocaleString()} ไม่เท่ายอดชำระ ${total.toLocaleString()} (อาจมีส่วนลด/VAT แยก)`)
-  if (!total && sum) total = sum
-  // สลิปซ้ำ (เลขที่รายการเดิม)
-  if (isSlip && o.slip?.ref) {
-    const { data: dup } = await sb.from('receipts').select('id').eq('kind', 'inbox').eq('ocr->slip->>ref', o.slip.ref).limit(1)
-    if (dup?.length) warns.push('สลิปนี้เคยส่งมาแล้ว (เลขที่รายการซ้ำ) — ปฏิเสธได้')
-  }
-  const match = o.type === 'other' ? null : await findMatch(sb, o, total)
-  const hist = await history(sb, vendor)
+  const { o, ocr, total, vendor, hist, lines, isSlip } = await analyze(sb, buf, mime, `ไฟล์: ${f.name}`)
   // เก็บรูปย่อใน Supabase ให้แอปแสดงได้
   const path = `inbox/${new Date().toISOString().slice(0, 10)}/${f.id}.${mime === 'application/pdf' ? 'pdf' : 'jpg'}`
   await sb.storage.from('photos').upload(path, new Blob([buf], { type: mime }), { upsert: true, contentType: mime })
-  const ocr = { ai: true, ...o, total, vendor_key: vk, warnings: warns, file_name: f.name,
-    lines: lines.map((l) => ({ code: l.code, name: l.name, ai_name: (l as { ai_name?: string }).ai_name, src: l.src })),
-    match: match ? { id: match.id, entry_date: match.entry_date, amount: Number(match.amount), vendor: match.vendor, channel: match.channel } : null,
-    hist: hist ? { vendor: hist.vendor, category: hist.category, invoice_to_hp: hist.invoice_to_hp } : null,
-    usage: { in: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0, cache: usage.cache_read_input_tokens ?? 0 } }
   const { data: rc, error } = await sb.from('receipts').insert({
     photo_path: path, drive_url: f.webViewLink, drive_file_id: f.id, kind: 'inbox', status: 'pending',
     supplier_hint: hist?.vendor ?? vendor ?? null, vendor: hist?.vendor ?? (vendor || null), doc_no: o.doc_no ?? (isSlip ? o.slip?.ref ?? null : null),
     amount: total || null, note: isSlip ? [o.slip?.memo, o.slip?.from_name ? `จาก ${o.slip.from_name}` : ''].filter(Boolean).join(' · ') || null : null,
-    ocr, uploaded_by: null,
+    ocr: { ...ocr, file_name: f.name }, uploaded_by: null,
   }).select('id').single()
   if (error) throw error
   if (lines.length) {
-    const { error: le } = await sb.from('ledger_lines').insert(lines.map((l, i) => ({ receipt_id: (rc as { id: string }).id, item_id: l.item_id ?? null,
-      description: String(l.name ?? '').slice(0, 200) || '-', qty: Number(l.qty) > 0 ? Number(l.qty) : 1, unit: null,
-      unit_price: Number(l.unit_price) || (Number(l.amount) || 0) / (Number(l.qty) > 0 ? Number(l.qty) : 1), amount: Number(l.amount) || 0, sort: i, to_stock: false })))
+    const { error: le } = await sb.from('ledger_lines').insert(lineRows((rc as { id: string }).id, lines))
     if (le) console.error('lines', le)
   }
   await moveTo(gt, f.id, folders.inbox, folders.done)
@@ -296,12 +323,13 @@ Deno.serve(async (req) => {
   if (!allowed) return json({ error: 'forbidden' }, 403)
   if (!Deno.env.get('GOOGLE_REFRESH_TOKEN')) return json({ error: 'google_not_connected' }, 400)
 
-  const res = { uploaded: 0, read: 0, moved: 0, failed: 0, left: 0, errors: [] as string[] }
+  const res = { uploaded: 0, app_read: 0, read: 0, moved: 0, failed: 0, left: 0, errors: [] as string[] }
   try {
     const gt = await googleToken()
     const folders = await ensureFolders(gt, sb)
     res.uploaded = await pushAppPhotos(gt, sb, folders.done)
     if (!Deno.env.get('ANTHROPIC_API_KEY')) return json({ ok: true, ...res, note: 'no_ai_key', folders })
+    try { res.app_read = await readAppPhotos(sb, MAX_PER_RUN) } catch (e) { res.errors.push('app: ' + String(e).slice(0, 200)) }
     const q = encodeURIComponent(`'${folders.inbox}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/pdf')`)
     const list = await g(gt, `${DRIVE}?q=${q}&orderBy=createdTime&pageSize=100&fields=files(id,name,mimeType,webViewLink,thumbnailLink,size,createdTime)`)
     const files = (list.files ?? []) as Parameters<typeof processFile>[2][]

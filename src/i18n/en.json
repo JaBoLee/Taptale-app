@@ -519,7 +519,9 @@
     "drawer_after": "This amount comes out of the drawer",
     "send_drawer": "Save · paid from drawer",
     "sent_drawer": "Saved, {{amount}} taken from drawer",
-    "drawer_today": "Paid from drawer this shift"
+    "drawer_today": "Paid from drawer this shift",
+    "sent_ai": "Photo sent · AI will read the shop, total and items, then an owner confirms",
+    "goods_hint_ai": "Just photo the receipt and send — AI reads shop, total and items · you can also key the items yourself (stock updates right away)"
   },
   "acct": {
     "title": "Accounts",

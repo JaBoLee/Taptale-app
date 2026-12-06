@@ -63,7 +63,7 @@ function PaidOn({ value, onChange }: { value: string; onChange: (v: string) => v
 function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDone: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
-  const ai = r.kind === 'inbox' ? r.ocr ?? null : null
+  const ai = r.ocr?.ai ? r.ocr : null
   const aiDate = ai?.date && /^\d{4}-\d{2}-\d{2}$/.test(ai.date) && ai.date <= ymd() ? ai.date : null
   const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: aiDate ?? r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '',
     vat: ai?.vat ? String(ai.vat) : '', has_tax_invoice: false, inv_hp: !!(ai?.buyer_is_partnership || ai?.hist?.invoice_to_hp),
@@ -101,9 +101,10 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       if (l) setF((v) => ({ ...v, amount: String(Number(l.amount)) }))
       const q = l?.cash_movement_id ? sb.from('ledger_lines').select('*').eq('cash_movement_id', l.cash_movement_id) : sb.from('ledger_lines').select('*').eq('receipt_id', r.id)
       const { data: ls } = await q.order('sort')
-      if (ls && ls.length) setLines(fromRows(ls as LineRow[]))
+      // รายการที่ AI อ่าน: สินค้าที่จับคู่กับของในร้านได้ → ติ๊กรับเข้าสต๊อกไว้ก่อน (ตอนกดยืนยัน)
+      if (ls && ls.length) setLines(fromRows(ls as LineRow[]).map((x) => (r.ocr?.ai && x.item_id && !x.stock_event_id ? { ...x, to_stock: true, stock_qty: x.stock_qty || x.qty } : x)))
     })
-  }, [r.id])
+  }, [r.id, r.ocr?.ai])
   const [busy, setBusy] = useState(false)
   useEffect(() => { photoUrl(r.photo_path).then(setUrl) }, [r.photo_path])
   // ใบเสร็จในนามห้าง: จำค่าจากผู้ขาย (supplier) หรือรายการก่อนหน้าของผู้ขายชื่อเดียวกัน

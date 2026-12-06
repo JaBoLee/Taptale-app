@@ -87,19 +87,18 @@ export default function Receipt() {
 
   const send = async () => {
     if (!file) { setMsg({ ok: false, text: t('receipt.need_photo') }); return }
-    if (!supName) { setMsg({ ok: false, text: t('receipt.need_vendor') }); return }
-    if (!total) { setMsg({ ok: false, text: t('receipt.need_amount') }); return }
+    // ถ่ายรูปอย่างเดียวก็ส่งได้ → AI อ่านร้าน/ยอด/รายการให้ (รอบเช้า) แล้วเจ้าของยืนยัน
     setBusy(true)
     try {
       const path = await uploadPhoto(file, 'receipts')
-      const { data: r, error } = await sb.from('receipts').insert({ photo_path: path, supplier_hint: supName, vendor: supName, doc_no: docNo.trim() || null,
-        amount: total, kind: 'goods', supplier_id: sup && sup !== 'other' ? sup : null, note: note || null, uploaded_by: profile?.id }).select('id').single()
+      const { data: r, error } = await sb.from('receipts').insert({ photo_path: path, supplier_hint: supName || null, vendor: supName || null, doc_no: docNo.trim() || null,
+        amount: total || null, kind: 'goods', supplier_id: sup && sup !== 'other' ? sup : null, note: note || null, uploaded_by: profile?.id }).select('id').single()
       if (error) throw error
       if (validLines(lines).length) {
         const { error: le } = await sb.from('ledger_lines').insert(toRows(lines, { receipt_id: (r as { id: string }).id }))
         if (le) throw le
       }
-      setMsg({ ok: true, text: t('receipt.sent_goods') })
+      setMsg({ ok: true, text: t(total ? 'receipt.sent_goods' : 'receipt.sent_ai') })
       pick(null); setDocNo(''); setAmount(''); setNote(''); setLines([{ ...emptyLine(), to_stock: true }]); load()
     } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
     setBusy(false)
@@ -116,7 +115,7 @@ export default function Receipt() {
         ))}
       </div>
       <Card>
-        <span className="text-xs text-muted">{t(pay === 'bill' ? 'receipt.goods_hint' : 'receipt.drawer_hint')}</span>
+        <span className="text-xs text-muted">{t(pay === 'bill' ? 'receipt.goods_hint_ai' : 'receipt.drawer_hint')}</span>
         <label className="flex h-56 cursor-pointer items-center justify-center overflow-hidden rounded-xl bg-ink text-sm text-white">
           {preview ? <img src={preview} alt={t('receipt.preview')} className="h-full w-full object-contain" /> : t(pay === 'bill' ? 'receipt.tap_to_shoot' : 'receipt.tap_to_shoot_opt')}
           <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
