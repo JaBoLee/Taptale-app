@@ -68,6 +68,17 @@ async function pushAppPhotos(token: string, sb: SupabaseClient, folder: string) 
   return n
 }
 
+/** รูปที่อยู่ใน Drive แล้ว + เจ้าของยืนยัน/ปฏิเสธแล้ว → ลบสำเนาออกจาก Supabase (ประหยัดพื้นที่) */
+async function cleanStorage(sb: SupabaseClient) {
+  const { data } = await sb.from('receipts').select('id, photo_path').neq('status', 'pending').not('drive_file_id', 'is', null).not('photo_path', 'is', null).limit(200)
+  const rows = (data ?? []) as { id: string; photo_path: string }[]
+  if (!rows.length) return 0
+  const { error } = await sb.storage.from('photos').remove(rows.map((r) => r.photo_path))
+  if (error) { console.error('clean', error); return 0 }
+  await sb.from('receipts').update({ photo_path: null }).in('id', rows.map((r) => r.id))
+  return rows.length
+}
+
 // ───────── AI ─────────
 interface AiLine { code?: string; name: string; qty: number; unit_price: number; amount: number }
 interface AiOut {
@@ -286,11 +297,9 @@ async function processFile(gt: string, sb: SupabaseClient, f: { id: string; name
   if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'application/pdf'].includes(mime)) mime = 'image/jpeg'
 
   const { o, ocr, total, vendor, hist, lines, isSlip } = await analyze(sb, buf, mime, `ไฟล์: ${f.name}`)
-  // เก็บรูปย่อใน Supabase ให้แอปแสดงได้
-  const path = `inbox/${new Date().toISOString().slice(0, 10)}/${f.id}.${mime === 'application/pdf' ? 'pdf' : 'jpg'}`
-  await sb.storage.from('photos').upload(path, new Blob([buf], { type: mime }), { upsert: true, contentType: mime })
+  // ไม่เก็บสำเนาใน Supabase · แอปแสดงภาพย่อ/ลิงก์จาก Drive
   const { data: rc, error } = await sb.from('receipts').insert({
-    photo_path: path, drive_url: f.webViewLink, drive_file_id: f.id, kind: 'inbox', status: 'pending',
+    photo_path: null, drive_url: f.webViewLink, drive_file_id: f.id, kind: 'inbox', status: 'pending',
     supplier_hint: hist?.vendor ?? vendor ?? null, vendor: hist?.vendor ?? (vendor || null), doc_no: o.doc_no ?? (isSlip ? o.slip?.ref ?? null : null),
     amount: total || null, note: isSlip ? [o.slip?.memo, o.slip?.from_name ? `จาก ${o.slip.from_name}` : ''].filter(Boolean).join(' · ') || null : null,
     ocr: { ...ocr, file_name: f.name }, uploaded_by: null,
@@ -323,11 +332,12 @@ Deno.serve(async (req) => {
   if (!allowed) return json({ error: 'forbidden' }, 403)
   if (!Deno.env.get('GOOGLE_REFRESH_TOKEN')) return json({ error: 'google_not_connected' }, 400)
 
-  const res = { uploaded: 0, app_read: 0, read: 0, moved: 0, failed: 0, left: 0, errors: [] as string[] }
+  const res = { uploaded: 0, cleaned: 0, app_read: 0, read: 0, moved: 0, failed: 0, left: 0, errors: [] as string[] }
   try {
     const gt = await googleToken()
     const folders = await ensureFolders(gt, sb)
     res.uploaded = await pushAppPhotos(gt, sb, folders.done)
+    try { res.cleaned = await cleanStorage(sb) } catch (e) { res.errors.push('clean: ' + String(e).slice(0, 200)) }
     if (!Deno.env.get('ANTHROPIC_API_KEY')) return json({ ok: true, ...res, note: 'no_ai_key', folders })
     try { res.app_read = await readAppPhotos(sb, MAX_PER_RUN) } catch (e) { res.errors.push('app: ' + String(e).slice(0, 200)) }
     const q = encodeURIComponent(`'${folders.inbox}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/pdf')`)

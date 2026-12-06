@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
-import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, uploadPhoto, downloadCsv, loadMembers, type Member } from '../lib/db'
+import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, driveThumb, uploadPhoto, downloadCsv, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 import { PosTab, loadPosMonth } from '../components/PosTab'
@@ -11,7 +11,7 @@ import { BalanceTab } from '../components/BalanceTab'
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
   doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null }
-interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
+interface Rcpt { id: string; photo_path: string | null; drive_file_id?: string | null; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null; drive_url?: string | null; ocr?: Ocr | null }
 /** ผลที่ AI อ่านจากบิลในโฟลเดอร์ Drive (Edge Function receipt-inbox) */
 interface Ocr { ai?: boolean; type?: 'receipt' | 'slip' | 'other'; date?: string; vat?: number; category?: string; buyer_is_partnership?: boolean; vendor_key?: string
@@ -106,7 +106,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     })
   }, [r.id, r.ocr?.ai])
   const [busy, setBusy] = useState(false)
-  useEffect(() => { photoUrl(r.photo_path).then(setUrl) }, [r.photo_path])
+  useEffect(() => { photoUrl(r.photo_path).then((u) => setUrl(u ?? driveThumb(r.drive_file_id))) }, [r.photo_path, r.drive_file_id])
   // ใบเสร็จในนามห้าง: จำค่าจากผู้ขาย (supplier) หรือรายการก่อนหน้าของผู้ขายชื่อเดียวกัน
   useEffect(() => {
     (async () => {
@@ -183,7 +183,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
           <span>{t(ai.type === 'slip' ? 'acct.ai_match_slip' : 'acct.ai_match_rcpt', { v: ai.match.vendor ?? '–', d: fmtDate(ai.match.entry_date), a: fmtMoney(ai.match.amount) })}</span>
         </label>
       )}
-      {url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={t('acct.receipt_photo')} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a> : <div className="h-40 rounded-lg bg-paper" />}
+      {url ? <a href={r.photo_path ? url : r.drive_url ?? url} target="_blank" rel="noreferrer"><img src={url} alt={t('acct.receipt_photo')} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a> : <div className="h-40 rounded-lg bg-paper" />}
       <div className="grid grid-cols-2 gap-2.5">
         <Field label={t('acct.vendor')}><input className={inputCls} value={f.vendor} onChange={(e) => setF({ ...f, vendor: e.target.value })} /></Field>
         <Field label={t('acct.doc_no')}><input className={inputCls} value={f.doc_no} onChange={(e) => setF({ ...f, doc_no: e.target.value })} /></Field>

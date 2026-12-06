@@ -76,13 +76,32 @@ export function shiftWindow(dateStr: string, start: string, end: string): { star
 }
 
 /** อัปโหลดรูปลง Supabase Storage (bucket photos) คืน path */
+/** ย่อรูปก่อนส่ง (ด้านยาวสุด 1600px, JPEG) → รูปละ ~200–300 KB ตัวหนังสือในบิลยังอ่านชัด */
+async function shrink(file: File): Promise<Blob> {
+  if (!file.type.startsWith('image/') || file.type === 'image/gif') return file
+  try {
+    const bmp = await createImageBitmap(file)
+    const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height))
+    const c = document.createElement('canvas')
+    c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k)
+    c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height)
+    bmp.close?.()
+    const out = await new Promise<Blob | null>((r) => c.toBlob(r, 'image/jpeg', 0.8))
+    return out && out.size < file.size ? out : file
+  } catch { return file }
+}
+
 export async function uploadPhoto(file: File, folder: string): Promise<string> {
-  const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg'
+  const body = await shrink(file)
+  const ext = body === file ? ((file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg') : 'jpg'
   const path = `${folder}/${ymd()}/${crypto.randomUUID()}.${ext}`
-  const { error } = await sb.storage.from('photos').upload(path, file, { contentType: file.type || 'image/jpeg' })
+  const { error } = await sb.storage.from('photos').upload(path, body, { contentType: body.type || 'image/jpeg' })
   if (error) throw error
   return path
 }
+
+/** ภาพย่อจาก Google Drive (แสดงได้เมื่อเบราว์เซอร์ล็อกอิน Google บัญชีที่เห็นไฟล์) */
+export const driveThumb = (id: string | null | undefined) => (id ? `https://drive.google.com/thumbnail?id=${id}&sz=w1600` : null)
 
 export async function photoUrl(path: string | null | undefined): Promise<string | null> {
   if (!path) return null
