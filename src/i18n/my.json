@@ -674,16 +674,18 @@
     "ai_memo": "မှတ်ချက်",
     "ai_match_slip": "ရှိပြီးသားစာရင်း {{v}} · {{d}} · {{a}} ကိုပေးချေ",
     "ai_match_rcpt": "စာရင်းရှိပြီး {{v}} · {{d}} · {{a}}",
-    "inbox_title": "Google Drive မှဘေလ်",
-    "inbox_hint": "ဓာတ်ပုံများကို ဖိုင်တွဲထဲထည့် · နေ့စဉ် 04:30 ဖတ်",
-    "inbox_month": "ဒီလ AI ဖတ် {{n}} ပုံ",
+    "inbox_title": "AI ပြေစာဖတ်",
+    "inbox_hint": "အက်ပ်ပြေစာ + Drive ဖိုင်ကို နေ့စဉ် 04:30 ဖတ်သည်",
+    "inbox_month": "ဒီလ {{n}}",
     "inbox_last": "နောက်ဆုံး {{at}} ({{n}})",
     "inbox_left": "{{n}} ကျန်",
-    "inbox_run": "ယခုဖတ်",
+    "inbox_run": "ယခုဖတ်ရန်",
     "inbox_busy": "ဖတ်နေ…",
     "inbox_done": "ဖတ်ပြီး {{n}} · မအောင် {{f}}",
     "inbox_failed": "မအောင်မြင်",
-    "inbox_nokey": "AI key မရှိသေး"
+    "inbox_nokey": "AI key မရှိသေး",
+    "inbox_none": "ပြေစာအသစ်မရှိ",
+    "inbox_done2": "{{n}} ဖတ်ပြီး · မအောင်မြင် {{f}}"
   },
   "pay": {
     "title": "လစာ",
