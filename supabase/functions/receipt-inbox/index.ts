@@ -185,6 +185,26 @@ async function mapLines(sb: SupabaseClient, vk: string, vendor: string, lines: A
     if (score >= 0.55) { fuzzy++; return { ...l, code, ai_name: l.name, name: best, item_id: names.get(best) ?? null, src: 'name', i } }
     return { ...l, code, item_id: null, src: 'ai', i }
   })
+  // จับคู่กับสินค้าในร้าน (เพื่อรับเข้าสต๊อก): ชื่อสินค้าต่อ supplier ใกล้เคียง > ชื่อที่ร้านเรียกอยู่ในชื่อบนบิล
+  const miss = out.filter((x) => !x.item_id)
+  if (miss.length) {
+    const { data: prods } = await sb.from('supplier_products').select('item_id, product_name, pack_qty')
+    const { data: its } = await sb.from('items').select('id, name_th').eq('active', true)
+    let linked = 0
+    for (const x of miss) {
+      let best: { item_id: string; pack: number } | null = null, score = 0
+      for (const p of (prods ?? []) as { item_id: string; product_name: string; pack_qty: number | null }[]) {
+        const sc = sim(x.name, p.product_name); if (sc > score) { score = sc; best = { item_id: p.item_id, pack: Number(p.pack_qty) || 1 } }
+      }
+      if (best && score >= 0.6) { Object.assign(x, best); linked++; continue }
+      const n = norm(x.name); let hit: { id: string; len: number } | null = null
+      for (const it of (its ?? []) as { id: string; name_th: string }[]) {
+        const k = norm(it.name_th ?? ''); if (k.length >= 3 && n.includes(k) && (!hit || k.length > hit.len)) hit = { id: it.id, len: k.length }
+      }
+      if (hit) { Object.assign(x, { item_id: hit.id, pack: 1 }); linked++ }
+    }
+    if (linked) warns.push(`จับคู่กับสินค้าในร้าน ${linked} รายการ (ติ๊กรับเข้าสต๊อกไว้) — ตรวจจำนวนที่เข้าสต๊อก`)
+  }
   if (fuzzy) warns.push(`จับคู่ชื่อสินค้าจากประวัติ ${fuzzy} รายการ (รหัสใหม่) — ตรวจชื่อ`)
   const newOnes = out.filter((x) => x.src === 'ai').length
   if (newOnes) warns.push(`สินค้าที่ไม่เคยซื้อ ${newOnes} รายการ — ชื่อจาก AI`)
@@ -252,10 +272,10 @@ async function analyze(sb: SupabaseClient, buf: ArrayBuffer, mime: string, hint:
     usage: { in: usage.input_tokens ?? 0, out: usage.output_tokens ?? 0, cache: usage.cache_read_input_tokens ?? 0 } }
   return { o, ocr, total, vendor, hist, lines, isSlip }
 }
-const lineRows = (receiptId: string, lines: (AiLine & { item_id?: string | null })[]) => lines.map((l, i) => {
+const lineRows = (receiptId: string, lines: (AiLine & { item_id?: string | null; pack?: number })[]) => lines.map((l, i) => {
   const qty = Number(l.qty) > 0 ? Number(l.qty) : 1
   return { receipt_id: receiptId, item_id: l.item_id ?? null, description: String(l.name ?? '').slice(0, 200) || '-', qty, unit: null,
-    unit_price: Number(l.unit_price) || (Number(l.amount) || 0) / qty, amount: Number(l.amount) || 0, sort: i, to_stock: false, stock_qty: l.item_id ? qty : null }
+    unit_price: Number(l.unit_price) || (Number(l.amount) || 0) / qty, amount: Number(l.amount) || 0, sort: i, to_stock: false, stock_qty: l.item_id ? Math.round(qty * (l.pack ?? 1) * 1000) / 1000 : null }
 })
 
 /** รูปที่พนักงานส่งผ่านแอปที่ยังไม่มีรายการสินค้า (ถ่ายรูปอย่างเดียว หรือคีย์แค่ยอด) → AI อ่านแล้วเติมให้ */
