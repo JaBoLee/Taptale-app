@@ -16,7 +16,6 @@ const DUE = [
   { k: 'elec', day: 15, vendor: '%ไฟฟ้า%', cat: null },
   { k: 'water', day: 15, vendor: '%ประปา%', cat: null },
   { k: 'net', day: 15, vendor: '%ADVANCED MPAY%', cat: null },
-  { k: 'coway', day: 15, vendor: '%coway%', cat: null },
 ] as const
 
 export default function OwnerHome() {
@@ -27,7 +26,7 @@ export default function OwnerHome() {
   const [owners, setOwners] = useState<Member[]>([])
   const [due, setDue] = useState<string[]>([])
   useEffect(() => {
-    // เตือนจ่ายบิล: ค่าเช่าตั้งแต่วันที่ 5 · น้ำ ไฟ เน็ต Coway ตั้งแต่วันที่ 15 จนกว่าจะลงรายจ่ายของเดือนนี้
+    // เตือนจ่ายบิล: ค่าเช่าตั้งแต่วันที่ 5 · น้ำ ไฟ เน็ต ตั้งแต่วันที่ 15 จนกว่าจะลงรายจ่ายของเดือนนี้
     const d = ymd(), day = Number(d.slice(8, 10)), m0 = d.slice(0, 8) + '01'
     const list = DUE.filter((b) => day >= b.day)
     if (!list.length) return

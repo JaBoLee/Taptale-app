@@ -698,7 +698,10 @@
     "ask_ph": "ဥပမာ",
     "ask_keep": "နောက်မှမေး",
     "ask_saved": "မေးရန်",
-    "ask_default": "မသိ"
+    "ask_default": "မသိ",
+    "b_wages": "လစာ",
+    "wages_who": "ဘယ်သူ့",
+    "wages_desc": "လစာ {{m}}"
   },
   "pay": {
     "title": "လစာ",

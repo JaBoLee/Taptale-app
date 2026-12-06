@@ -741,8 +741,7 @@ const BILLS = [
   { k: 'water', vendor: 'การประปานครหลวง', cat: 'utilities' },
   { k: 'net', vendor: 'ADVANCED MPAY CO.,LTD. (อินเทอร์เน็ต)', cat: 'utilities' },
   { k: 'rent', vendor: 'นาย นิพนธ์ รัตนพยุงสถาพร (เจ้าของที่)', cat: 'rent' },
-  { k: 'sso', vendor: 'สำนักงานประกันสังคม', cat: 'wages' },
-  { k: 'coway', vendor: 'Coway', cat: 'utilities' },
+  { k: 'wages', vendor: '', cat: 'wages' }, // เงินเดือน: เลือกพนักงาน → ชื่อผู้รับ
 ] as const
 type Kind = 'bill' | 'partner' | 'other'
 
@@ -757,6 +756,14 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [staff, setStaff] = useState<Member[]>([])
+  useEffect(() => { loadMembers().then((ms) => setStaff(ms.filter((x) => x.role !== 'owner'))) }, [])
+  const pickStaff = async (name: string) => {
+    const { data } = await sb.from('ledger').select('invoice_to_hp, channel, holder_id').eq('vendor', name).eq('direction', 'expense').order('entry_date', { ascending: false }).limit(1)
+    const last = (data as { invoice_to_hp: boolean | null; channel: Ch | null; holder_id: string | null }[] | null)?.[0]
+    setMf((v) => ({ ...v, vendor: name, description: v.description || t('acct.wages_desc', { m: v.entry_date.slice(0, 7) }), inv_hp: last?.invoice_to_hp ?? v.inv_hp,
+      channel: last?.channel ?? v.channel, holder: last?.holder_id ?? v.holder }))
+  }
 
   const pickKind = (k: Kind) => { setKind(k); setBill(''); setMsg(null); setMf({ ...blank, channel: k === 'partner' ? 'partner' : 'transfer' }) }
   const pickBill = async (k: string) => {
@@ -765,12 +772,13 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
     // จำค่าจากครั้งก่อนของผู้รับเดียวกัน: ในนามห้าง + จ่ายจากไหน
     const { data } = await sb.from('ledger').select('invoice_to_hp, channel, holder_id, amount').eq('vendor', b.vendor).eq('direction', 'expense').order('entry_date', { ascending: false }).limit(1)
     const last = (data as { invoice_to_hp: boolean | null; channel: Ch | null; holder_id: string | null }[] | null)?.[0]
+    if (!b.vendor) { setMf((v) => ({ ...v, vendor: '', category: b.cat })); return }
     setMf((v) => ({ ...v, vendor: b.vendor, category: b.cat, inv_hp: last?.invoice_to_hp ?? v.inv_hp,
       channel: last?.channel && last.channel !== 'cash' ? last.channel : 'transfer', holder: last?.holder_id ?? '' }))
   }
   useEffect(() => { if (initialBill && BILLS.some((b) => b.k === initialBill)) pickBill(initialBill) }, [initialBill]) // eslint-disable-line react-hooks/exhaustive-deps
   const amount = Number(mf.amount) || linesTotal(mLines)
-  const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || !!bill) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
+  const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || (!!bill && (bill !== 'wages' || !!mf.vendor))) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
   const save = async () => {
     if (!ok) return
     setBusy(true)
@@ -811,6 +819,14 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
                 className={`min-h-11 rounded-xl border-[1.5px] text-[13px] font-semibold ${bill === b.k ? 'border-amber bg-amberbg text-amberink' : 'border-edge bg-white'}`}>{t(`acct.b_${b.k}`)}</button>
             ))}
           </div>
+          {bill === 'wages' && (
+            <Field label={t('acct.wages_who')}>
+              <select className={inputCls} value={mf.vendor} onChange={(e) => pickStaff(e.target.value)}>
+                <option value="">{t('common.choose')}</option>
+                {staff.map((o) => <option key={o.id} value={o.display_name}>{o.display_name}</option>)}
+              </select>
+            </Field>
+          )}
           <span className="text-xs text-muted">{t('acct.bill_hint')}</span>
         </>
       )}

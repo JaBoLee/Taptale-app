@@ -698,7 +698,10 @@
     "ask_ph": "e.g. what was the 2,477 transfer for",
     "ask_keep": "Keep to ask later (not posted)",
     "ask_saved": "To ask",
-    "ask_default": "Unknown purpose"
+    "ask_default": "Unknown purpose",
+    "b_wages": "Salary",
+    "wages_who": "Paid to",
+    "wages_desc": "Salary {{m}}"
   },
   "pay": {
     "title": "Payroll",
