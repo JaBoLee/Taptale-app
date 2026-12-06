@@ -12,7 +12,13 @@ interface Entry { id: string; entry_date: string; direction: 'income' | 'expense
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
   doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null }
 interface Rcpt { id: string; photo_path: string; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
-  kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null }
+  kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null; drive_url?: string | null; ocr?: Ocr | null }
+/** ผลที่ AI อ่านจากบิลในโฟลเดอร์ Drive (Edge Function receipt-inbox) */
+interface Ocr { ai?: boolean; type?: 'receipt' | 'slip' | 'other'; date?: string; vat?: number; category?: string; buyer_is_partnership?: boolean; vendor_key?: string
+  warnings?: string[]; lines?: { code?: string; name: string; ai_name?: string; src?: string }[]
+  slip?: { from_name?: string; from_account?: string; to_name?: string; to_account?: string; memo?: string; ref?: string; bank?: string }
+  match?: { id: string; entry_date: string; amount: number; vendor: string | null; channel: string | null } | null
+  hist?: { vendor: string; category: string | null; invoice_to_hp: boolean | null } | null }
 
 const CATS = ['food', 'beer', 'supplies', 'utilities', 'rent', 'wages', 'transport', 'marketing', 'repair', 'fees', 'equipment', 'sales', 'keg_sale', 'other']
 
@@ -57,8 +63,14 @@ function PaidOn({ value, onChange }: { value: string; onChange: (v: string) => v
 function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDone: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
-  const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '', vat: '', has_tax_invoice: false, inv_hp: false, category: 'food',
-    channel: 'transfer' as Ch, holder: '', paid_on: ymd() })
+  const ai = r.kind === 'inbox' ? r.ocr ?? null : null
+  const aiDate = ai?.date && /^\d{4}-\d{2}-\d{2}$/.test(ai.date) && ai.date <= ymd() ? ai.date : null
+  const [f, setF] = useState({ vendor: r.vendor ?? r.supplier_hint ?? '', doc_no: r.doc_no ?? '', entry_date: aiDate ?? r.created_at.slice(0, 10), amount: r.amount ? String(Number(r.amount)) : '',
+    vat: ai?.vat ? String(ai.vat) : '', has_tax_invoice: false, inv_hp: !!(ai?.buyer_is_partnership || ai?.hist?.invoice_to_hp),
+    category: ai?.hist?.category ?? ai?.category ?? (ai?.type === 'slip' ? 'other' : 'food'),
+    channel: 'transfer' as Ch, holder: '', paid_on: ai?.type === 'slip' && aiDate ? aiDate : ymd() })
+  // บิล/สลิปจาก Drive ที่น่าจะเป็นของรายจ่ายเดิม → ผูกกับรายการเดิม ไม่ลงซ้ำ
+  const [useMatch, setUseMatch] = useState(!!ai?.match)
   const [lines, setLines] = useState<Line[]>([])
   const [linked, setLinked] = useState<{ id: string; cash_movement_id: string | null; source?: string } | null | undefined>(undefined)
   const [cands, setCands] = useState<{ id: string; cash_movement_id: string | null; amount: number; entry_date: string; description: string | null; category: string | null }[]>([])
@@ -105,7 +117,30 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     })()
   }, [r.supplier_id, r.vendor, r.supplier_hint])
 
+  /** เรียนรู้รหัสสินค้า → ชื่อที่ยืนยันแล้ว (ใช้กับบิลครั้งต่อไป) */
+  const learn = async () => {
+    if (!ai?.vendor_key || !ai.lines?.length) return
+    const rows = ai.lines.map((l, i) => ({ l, line: lines[i] })).filter((x) => x.l.code && x.line?.description.trim())
+      .map(({ l, line }) => ({ vendor_key: ai.vendor_key!, code: l.code!, name: line.description.trim(), item_id: line.item_id, last_price: Number(line.unit_price) || null, updated_at: new Date().toISOString() }))
+    if (rows.length) await sb.from('sku_map').upsert(rows)
+  }
+  const postMatch = async () => {
+    const m = ai!.match!
+    setBusy(true)
+    const upd: Record<string, unknown> = { evidence_url: r.drive_url ?? null, receipt_id: r.id }
+    if (ai!.type === 'slip' || !m.channel) Object.assign(upd, { channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: f.channel === 'partner' ? null : f.paid_on || null, needs_check: null })
+    if (f.doc_no && ai!.type !== 'slip') upd.doc_no = f.doc_no
+    if (f.inv_hp) upd.invoice_to_hp = true
+    const { error } = await sb.from('ledger').update(upd).eq('id', m.id)
+    if (!error && lines.length) {
+      const { count } = await sb.from('ledger_lines').select('id', { count: 'exact', head: true }).eq('ledger_id', m.id)
+      if (!count) await sb.from('ledger_lines').update({ ledger_id: m.id }).eq('receipt_id', r.id)
+    }
+    if (!error) { await learn(); await sb.from('receipts').update({ status: 'posted' }).eq('id', r.id) }
+    setBusy(false); onDone()
+  }
   const post = async () => {
+    if (ai?.match && useMatch) return postMatch()
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
     if (!amount || (needsWho(f.channel) && !f.holder && !fromDrawer)) return
@@ -125,7 +160,8 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (!error && id && picked) await sb.from('ledger').update({ receipt_id: r.id }).eq('id', id)
     if (!error && id) error = await saveLedgerLines(id, lines, linked?.cash_movement_id, r.id)
     if (!error && r.supplier_id) await sb.from('suppliers').update({ invoice_to_hp: f.inv_hp }).eq('id', r.supplier_id)
-    if (!error) await sb.from('receipts').update({ status: 'posted', ocr: { vendor: f.vendor, amount, vat: f.vat ? Number(f.vat) : null } }).eq('id', r.id)
+    if (!error && ai && id) { await sb.from('ledger').update({ evidence_url: r.drive_url ?? null }).eq('id', id); await learn() }
+    if (!error) await sb.from('receipts').update({ status: 'posted', ocr: ai ? { ...ai, posted: { vendor: f.vendor, amount } } : { vendor: f.vendor, amount, vat: f.vat ? Number(f.vat) : null } }).eq('id', r.id)
     setBusy(false); onDone()
   }
   const reject = async () => { setBusy(true); await sb.from('receipts').update({ status: 'rejected' }).eq('id', r.id); setBusy(false); onDone() }
@@ -133,6 +169,19 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   return (
     <div className="flex flex-col gap-2.5 border-t border-line pt-3">
       <span className="text-xs text-muted">{fmtDateTime(r.created_at)}{r.note ? ` · ${r.note}` : ''}</span>
+      {ai && (
+        <div className="flex flex-col gap-1 rounded-xl bg-sand px-3 py-2 text-xs text-ink2">
+          <b>{t(ai.type === 'slip' ? 'acct.ai_slip' : ai.type === 'other' ? 'acct.ai_other' : 'acct.ai_receipt')}{r.drive_url && <> · <a href={r.drive_url} target="_blank" rel="noreferrer" className="underline">{t('acct.ai_open')}</a></>}</b>
+          {ai.slip && <span>{[ai.slip.from_name, ai.slip.to_name].filter(Boolean).join(' → ')}{ai.slip.memo ? ` · ${t('acct.ai_memo')}: ${ai.slip.memo}` : ''}{ai.slip.ref ? ` · #${ai.slip.ref}` : ''}</span>}
+          {(ai.warnings ?? []).map((w, i) => <span key={i} className="font-semibold text-amberink">⚠ {w}</span>)}
+        </div>
+      )}
+      {ai?.match && (
+        <label className="flex min-h-11 items-start gap-2 rounded-xl border-[1.5px] border-tealink/40 bg-tealbg px-3 py-2 text-sm text-tealink">
+          <input type="checkbox" className="mt-0.5 h-5 w-5" checked={useMatch} onChange={(e) => setUseMatch(e.target.checked)} />
+          <span>{t(ai.type === 'slip' ? 'acct.ai_match_slip' : 'acct.ai_match_rcpt', { v: ai.match.vendor ?? '–', d: fmtDate(ai.match.entry_date), a: fmtMoney(ai.match.amount) })}</span>
+        </label>
+      )}
       {url ? <a href={url} target="_blank" rel="noreferrer"><img src={url} alt={t('acct.receipt_photo')} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a> : <div className="h-40 rounded-lg bg-paper" />}
       <div className="grid grid-cols-2 gap-2.5">
         <Field label={t('acct.vendor')}><input className={inputCls} value={f.vendor} onChange={(e) => setF({ ...f, vendor: e.target.value })} /></Field>
@@ -730,6 +779,40 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
   )
 }
 
+/** บิลในโฟลเดอร์ Drive: รอบล่าสุด · จำนวนที่ AI อ่านเดือนนี้ · ปุ่มอ่านตอนนี้ */
+function InboxPanel({ onDone }: { onDone: () => void }) {
+  const { t } = useTranslation()
+  const [last, setLast] = useState<{ at?: string; read?: number; failed?: number; left?: number; errors?: string[] } | null>(null)
+  const [n, setN] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const load = useCallback(async () => {
+    const [{ data }, { count }] = await Promise.all([
+      sb.from('app_settings').select('value').eq('key', 'receipt_inbox_last').maybeSingle(),
+      sb.from('receipts').select('id', { count: 'exact', head: true }).eq('kind', 'inbox').gte('created_at', ymd().slice(0, 8) + '01T00:00:00+07:00'),
+    ])
+    setLast((data as { value: typeof last } | null)?.value ?? null); setN(count ?? 0)
+  }, [])
+  useEffect(() => { load() }, [load])
+  const run = async () => {
+    setBusy(true); setMsg(null)
+    const { data, error } = await sb.functions.invoke('receipt-inbox', { body: {} })
+    const r = data as { read?: number; failed?: number; note?: string } | null
+    setMsg(error || !r ? { ok: false, text: t('acct.inbox_failed') } : r.note === 'no_ai_key' ? { ok: false, text: t('acct.inbox_nokey') } : { ok: true, text: t('acct.inbox_done', { n: r.read ?? 0, f: r.failed ?? 0 }) })
+    setBusy(false); load(); onDone()
+  }
+  return (
+    <div className="flex flex-col gap-1.5 rounded-xl bg-field p-3 text-xs text-ink2">
+      <b className="text-sm text-ink">{t('acct.inbox_title')}</b>
+      <span>{t('acct.inbox_hint')}</span>
+      <span>{t('acct.inbox_month', { n })}{last?.at ? ` · ${t('acct.inbox_last', { at: fmtDateTime(last.at), n: last.read ?? 0 })}` : ''}{last?.left ? ` · ${t('acct.inbox_left', { n: last.left })}` : ''}</span>
+      {(last?.errors ?? []).slice(0, 3).map((e, i) => <span key={i} className="text-bad">⚠ {e}</span>)}
+      <Msg msg={msg} />
+      <Button small onClick={run} disabled={busy}>{busy ? t('acct.inbox_busy') : t('acct.inbox_run')}</Button>
+    </div>
+  )
+}
+
 export default function Accounting() {
   const { t } = useTranslation()
   const [month, setMonth] = useState(ymd().slice(0, 7))
@@ -841,6 +924,7 @@ export default function Accounting() {
         <div className="flex flex-col gap-3 pt-2">
           <Seg label={t('acct.tools')} value={tool || 'none'} onChange={(v) => setTool(v === 'none' ? '' : v)} options={[
             { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }, { value: 'none', label: '–' }]} />
+          <InboxPanel onDone={load} />
           <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button><Button small onClick={exportCsv}>CSV</Button></div>
           {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
         </div>
