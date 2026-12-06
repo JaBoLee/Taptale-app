@@ -25,6 +25,10 @@ async function googleToken(): Promise<string> {
   })
   const d = await res.json()
   if (!d.access_token) throw new Error('google_auth: ' + JSON.stringify(d))
+  tokenScope = String(d.scope ?? '')
+  if (!tokenScope) { // บางครั้ง Google ไม่ส่ง scope มากับการรีเฟรช → ถาม tokeninfo
+    try { tokenScope = String((await (await fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + d.access_token)).json()).scope ?? '') } catch { /* ไม่เป็นไร */ }
+  }
   return d.access_token
 }
 async function g(token: string, url: string, init: RequestInit = {}) {
