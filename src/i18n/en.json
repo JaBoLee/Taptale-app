@@ -760,7 +760,7 @@
     "cash_moves": "Cash in/out in this period: {{list}}",
     "inside": "In the shop now",
     "nobody": "Nobody clocked in",
-    "in_since": "In since {{time}}",
+    "in_since": "in since {{at}}",
     "today_closes": "{{n}} shift close(s) today · bills",
     "l_team": "Shifts & leave",
     "l_payroll": "Payroll",
@@ -799,7 +799,11 @@
     "t_due": "{{what}} is due (not recorded this month)",
     "cash_expect": "After safekeeping/top-ups, opening should be {{n}}",
     "cash_missing": "{{who}} clocked out in between without a shift close — this gap includes their shift",
-    "google_auth": "Google connection broken (token expired/revoked) — Drive bill reading and backups stopped"
+    "google_auth": "Google connection broken (token expired/revoked) — Drive bill reading and backups stopped",
+    "still_in": "Still clocked in ({{n}})",
+    "still_in_hint": "If they already left, set the real time and tap “Clock out for them”",
+    "out_for": "Clock out for them",
+    "out_saved": "Clocked out"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",

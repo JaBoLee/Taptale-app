@@ -216,6 +216,7 @@ export default function OwnerHome() {
         </Card>
       )}
 
+      <StillIn />
       {gAuth && <Card tone="bad"><span className="text-sm font-semibold text-bad">⚠ {t('owner.google_auth')}</span></Card>}
       {issues.length > 0 && (
         <Card tone="bad">
@@ -267,5 +268,53 @@ export default function OwnerHome() {
 
       <p className="text-xs text-muted">{t('owner.integrations')}</p>
     </Page>
+  )
+}
+
+/** พนักงานที่ยังลงเวลาเข้าอยู่ (ยังไม่ลงเวลาออก) → เจ้าของลงเวลาออกแทนได้ (เช่น กลับบ้านไปแล้วลืม/ลงไม่ได้) */
+function StillIn() {
+  const { t } = useTranslation()
+  const [rows, setRows] = useState<{ id: string; name: string; at: string }[]>([])
+  const [when, setWhen] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const load = async () => {
+    const [{ data }, ms] = await Promise.all([
+      sb.from('attendance').select('profile_id, kind, at').gte('at', new Date(Date.now() - 36 * 3600e3).toISOString()).order('at'),
+      loadMembers(),
+    ])
+    const last = new Map<string, { kind: string; at: string }>()
+    for (const a of (data as { profile_id: string; kind: string; at: string }[]) ?? []) last.set(a.profile_id, a)
+    const nm = Object.fromEntries(ms.map((m) => [m.id, m.display_name]))
+    const out: { id: string; name: string; at: string }[] = []
+    last.forEach((v, id) => { if (v.kind === 'in') out.push({ id, name: nm[id] ?? '–', at: v.at }) })
+    setRows(out)
+  }
+  useEffect(() => { load() }, [])
+  if (!rows.length) return null
+  const local = (d: Date) => new Date(d.getTime() + 7 * 3600e3).toISOString().slice(0, 16)
+  const save = async (id: string) => {
+    const v = when[id] || local(new Date())
+    setBusy(true)
+    const { error } = await sb.from('attendance').insert({ profile_id: id, kind: 'out', at: new Date(v + ':00+07:00').toISOString(), within_radius: false })
+    setBusy(false)
+    setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('owner.out_saved') })
+    if (!error) load()
+  }
+  return (
+    <Card>
+      <span className="text-[15px] font-bold">{t('owner.still_in', { n: rows.length })}</span>
+      <span className="text-xs text-muted">{t('owner.still_in_hint')}</span>
+      {rows.map((r) => (
+        <div key={r.id} className="flex flex-col gap-1.5 border-t border-line pt-2">
+          <Row><b>{r.name}</b><span className="text-xs text-muted">{t('owner.in_since', { at: fmtDateTime(r.at) })}</span></Row>
+          <div className="flex items-center gap-2">
+            <input type="datetime-local" className={inputCls} value={when[r.id] ?? local(new Date())} onChange={(e) => setWhen({ ...when, [r.id]: e.target.value })} />
+            <Button small disabled={busy} onClick={() => save(r.id)}>{t('owner.out_for')}</Button>
+          </div>
+        </div>
+      ))}
+      <Msg msg={msg} />
+    </Card>
   )
 }
