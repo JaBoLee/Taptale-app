@@ -486,7 +486,8 @@
     "save_out": "Close shift + clock out",
     "out_failed": "Shift closed, but clock-out failed: {{why}} · try clock-out again",
     "retry_out": "Clock out again",
-    "closed_out": "Shift closed and clocked out ✓"
+    "closed_out": "Shift closed and clocked out ✓",
+    "done_need_out": "Shift closed ✓ — now clock out (be in the shop with GPS on)"
   },
   "receipt": {
     "title": "Receipt photo",

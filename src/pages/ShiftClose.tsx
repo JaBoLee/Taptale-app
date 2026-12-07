@@ -37,6 +37,8 @@ export default function ShiftClose() {
   // ยังลงเวลาเข้าอยู่ (ยังไม่ออก) → ปิดกะแล้วลงเวลาออกให้ด้วย
   const [onDuty, setOnDuty] = useState(false)
   const [outFailed, setOutFailed] = useState(false)
+  // ปิดกะไปแล้ว (หลังลงเวลาเข้าครั้งล่าสุด) แต่ยังไม่ได้ลงเวลาออก → เหลือแค่ปุ่มลงเวลาออก ไม่ต้องกรอกใหม่
+  const [closedDone, setClosedDone] = useState(false)
   const [tried, setTried] = useState(false)
   const [types, setTypes] = useState<ShiftType[]>([])
   const [f, setF] = useState({ work_date: ymd(), shift_code: '', bill_count: '', bill_total: '', cash_open: '', cash_close: '' })
@@ -62,7 +64,13 @@ export default function ShiftClose() {
     setFixReady(!probe.error) // ตารางยังไม่ถูกสร้าง → ซ่อนส่วนนี้ไว้ก่อน
     setMoves((mv as Move[]) ?? [])
     const { data: la } = await sb.from('attendance').select('kind, at').eq('profile_id', profile.id).gte('at', new Date(Date.now() - 20 * 3600e3).toISOString()).order('at', { ascending: false }).limit(1)
-    setOnDuty(profile.role !== 'owner' && (la as { kind: string }[] | null)?.[0]?.kind === 'in')
+    const last = (la as { kind: string; at: string }[] | null)?.[0]
+    const duty = profile.role !== 'owner' && last?.kind === 'in'
+    setOnDuty(duty)
+    if (duty && last) {
+      const { data: sc } = await sb.from('shift_closes').select('id').eq('profile_id', profile.id).gte('created_at', last.at).limit(1)
+      setClosedDone(!!sc?.length)
+    }
     // ไม่เติมเงินเปิดกะจากกะก่อน: พนักงานต้องนับและกรอกเอง แล้วระบบเทียบให้เจ้าของดู
     setF((p) => ({ ...p, shift_code: p.shift_code || (asg as { shift_code: string | null } | null)?.shift_code || '' }))
   }, [profile])
@@ -105,6 +113,7 @@ export default function ShiftClose() {
       setF({ ...f, bill_count: '', bill_total: '', cash_open: '', cash_close: '' }); setFile(null)
       setFixes([]); setTried(false)
       if (onDuty) {
+        setClosedDone(true)
         if (await clockOut()) { setBusy(false); navigate('/', { state: { closedOut: true } }); return }
       } else setMsg(fixFailed ? { ok: false, text: t('fix.save_failed') } : { ok: true, text: t('close.saved') })
     } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
@@ -124,8 +133,15 @@ export default function ShiftClose() {
 
   return (
     <Page title={t('close.title')} back="/">
-      {(fromClockOut || onDuty) && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
-      <Card>
+      {(fromClockOut || onDuty) && !closedDone && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
+      {closedDone && onDuty && (
+        <Card>
+          <span className="text-[15px] font-semibold">{t('close.done_need_out')}</span>
+          <Msg msg={msg} />
+          <Button variant="primary" disabled={busy} onClick={async () => { setBusy(true); setMsg(null); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{busy ? t('clock.locating') : t('clock.clock_out')}</Button>
+        </Card>
+      )}
+      {!(closedDone && onDuty) && <Card>
         <span className="text-[15px] font-semibold">{t('close.close_shift')}</span>
         <Field label={`${t('close.photo')} *`} hint={t('close.photo_hint')}>
           <input type="file" accept="image/*" capture="environment" className={`text-sm${tried && missing.photo ? ' rounded-lg outline outline-2 outline-bad' : ''}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
@@ -183,7 +199,7 @@ export default function ShiftClose() {
         <Msg msg={msg} />
         {outFailed && <Button disabled={busy} onClick={async () => { setBusy(true); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{t('close.retry_out')}</Button>}
         <Button variant="primary" disabled={busy} onClick={close}>{t(onDuty ? 'close.save_out' : 'close.save')}</Button>
-      </Card>
+      </Card>}
 
       <Card>
         <Row><span id="drawer" className="scroll-mt-4 text-[15px] font-bold">{t('close.drawer')}</span>{moves.length > 0 && <Pill tone="warn">{t('close.moves_today', { n: moves.length })}</Pill>}</Row>
