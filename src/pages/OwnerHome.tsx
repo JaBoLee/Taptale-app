@@ -21,6 +21,7 @@ const DUE = [
 export default function OwnerHome() {
   const { t } = useTranslation()
   const [issues, setIssues] = useState<Issue[]>([])
+  const [gAuth, setGAuth] = useState(false)
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
   const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0 })
   const [owners, setOwners] = useState<Member[]>([])
@@ -110,6 +111,7 @@ export default function OwnerHome() {
         sb.from('ledger').select('id', { count: 'exact', head: true }).eq('channel', 'partner').is('reimbursed_at', null),
       ]).then(([a, b]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0 })))
       setNames(nm)
+      sb.from('app_settings').select('value').eq('key', 'receipt_inbox_last').maybeSingle().then(({ data }) => setGAuth(!!(data as { value?: { google_auth?: boolean } } | null)?.value?.google_auth))
       const tol = s.cash_tolerance?.amount ?? 0
       const C = ((closes as Close[]) ?? []).map((c) => ({ ...c, cash_open: Number(c.cash_open), cash_close: Number(c.cash_close) }))
       const M = ((moves as Move[]) ?? []).map((m) => ({ ...m, amount: Number(m.amount) }))
@@ -214,6 +216,7 @@ export default function OwnerHome() {
         </Card>
       )}
 
+      {gAuth && <Card tone="bad"><span className="text-sm font-semibold text-bad">⚠ {t('owner.google_auth')}</span></Card>}
       {issues.length > 0 && (
         <Card tone="bad">
           <Row><span className="text-[15px] font-bold text-bad">{t('owner.cash_issues', { n: issues.length })}</span><span className="rounded-full bg-bad px-2.5 py-0.5 text-xs font-bold text-white">{t('owner.only_owner')}</span></Row>

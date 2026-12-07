@@ -386,6 +386,9 @@ Deno.serve(async (req) => {
     return json({ ok: true, ...res, folders, scope: tokenScope })
   } catch (e) {
     console.error(e)
-    return json({ error: 'inbox_failed', detail: String(e).slice(0, 300), ...res }, 500)
+    const detail = String(e).slice(0, 300)
+    // บันทึกความผิดพลาดไว้ให้หน้าเจ้าของเตือน (เช่น โทเคน Google หมดอายุ/ถูกยกเลิก)
+    try { await sb.from('app_settings').upsert({ key: 'receipt_inbox_last', value: { at: new Date().toISOString(), ...res, error: detail, google_auth: detail.includes('google_auth') }, updated_at: new Date().toISOString() }) } catch { /* ไม่เป็นไร */ }
+    return json({ error: 'inbox_failed', detail, ...res }, 500)
   }
 })
