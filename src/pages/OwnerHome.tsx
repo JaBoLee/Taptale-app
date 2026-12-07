@@ -7,7 +7,7 @@ import { loadPosMonth } from '../components/PosTab'
 
 interface Close { id: string; profile_id: string; work_date: string; shift_code: string | null; bill_count: number | null; bill_total: number | null; cash_open: number; cash_close: number; closed_at: string; cash_reviewed_at?: string | null }
 interface Move { direction: 'in' | 'out'; amount: number; reason: string; created_at: string }
-interface Issue { cur: Close; prev: Close; diff: number; adj: number; moves: Move[] }
+interface Issue { cur: Close; prev: Close; diff: number; adj: number; moves: Move[]; missing: string[] }
 interface PayFix { id: string; work_date: string; shift_code: string | null; bill_no: string | null; amount: number; recorded_as: string; actual: string; note: string | null; created_by: string; created_at: string }
 
 /** บิลประจำ: วันครบกำหนด + วิธีหาว่าเดือนนี้ลงแล้วหรือยัง (ชื่อผู้รับ/หมวด) */
@@ -96,6 +96,9 @@ export default function OwnerHome() {
         sb.from('profiles').select('id', { count: 'exact', head: true }).eq('active', false).is('approved_at', null),
         sb.from('payment_fixes').select('*').gte('work_date', since).order('created_at', { ascending: false }).limit(30),
       ])
+      // คนที่ลงเวลาออกระหว่างสองใบปิดกะ แต่ไม่ได้ส่งใบปิดกะ → การเทียบข้ามกะของคนนั้นไป
+      const { data: outs14 } = await sb.from('attendance').select('profile_id, at').eq('kind', 'out').gte('at', since + 'T00:00:00+07:00')
+      const outs = (outs14 as { profile_id: string; at: string }[]) ?? []
       // จับคู่ตามเวลาส่งใบปิดกะ (เรียงตาม closed_at) — กะดึกส่งหลังเที่ยงคืน work_date จะเป็นวันถัดไป จึงใช้ work_date เรียงไม่ได้
       if (!fx.error) setFixes(((fx.data as PayFix[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })))
       const nm: Record<string, string> = {}
@@ -116,7 +119,10 @@ export default function OwnerHome() {
         const moves = M.filter((m) => m.created_at > C[i - 1].closed_at && m.created_at <= C[i].closed_at && (m.reason === 'safekeep' || m.direction === 'in'))
         const adj = moves.reduce((n, m) => n + (m.direction === 'in' ? m.amount : -m.amount), 0)
         const diff = C[i].cash_open - (C[i - 1].cash_close + adj)
-        if (Math.abs(diff) > tol && !C[i].cash_reviewed_at) iss.push({ cur: C[i], prev: C[i - 1], diff, adj, moves })
+        const a = C[i - 1].closed_at, b = C[i].closed_at
+        const missing = [...new Set(outs.filter((o) => o.at > a && o.at < b && o.profile_id !== C[i].profile_id && o.profile_id !== C[i - 1].profile_id
+          && !C.some((c) => c.profile_id === o.profile_id && Math.abs(Date.parse(c.closed_at) - Date.parse(o.at)) < 3 * 3600e3)).map((o) => o.profile_id))]
+        if (Math.abs(diff) > tol && !C[i].cash_reviewed_at) iss.push({ cur: C[i], prev: C[i - 1], diff, adj, moves, missing })
       }
       setIssues(iss.reverse())
       const last: Record<string, { kind: string; at: string }> = {}
@@ -215,6 +221,7 @@ export default function OwnerHome() {
             <div key={x.cur.id} className="flex flex-col gap-0.5 border-t border-badline pt-2 text-sm">
               <Row><span>{t('owner.cash_line', { prev: `${names[x.prev.profile_id] ?? '–'} (${fmtDateTime(x.prev.closed_at)})`, cur: `${names[x.cur.profile_id] ?? '–'} (${fmtDateTime(x.cur.closed_at)})` })}</span><b className="text-bad">{x.diff > 0 ? '+' : ''}{fmtMoney(x.diff)}</b></Row>
               <span className="text-xs text-muted">{t('owner.cash_detail', { close: fmtMoney(x.prev.cash_close), open: fmtMoney(x.cur.cash_open), when: fmtDateTime(x.cur.closed_at) })}</span>
+              {x.missing.length > 0 && <span className="text-xs font-semibold text-amberink">⚠ {t('owner.cash_missing', { who: x.missing.map((id) => names[id] ?? '–').join(', ') })}</span>}
               {x.adj !== 0 && <span className="text-xs text-muted">{t('owner.cash_expect', { n: fmtMoney(x.prev.cash_close + x.adj) })}</span>}
               {x.moves.length > 0 && <span className="text-xs text-muted">{t('owner.cash_moves', { list: x.moves.map((m) => `${m.direction === 'out' ? '−' : '+'}${fmtMoney(m.amount)}`).join(', ') })}</span>}
               {review?.id === x.cur.id ? (

@@ -791,7 +791,8 @@
     "t_unpaid": "Expenses waiting for how paid ({{n}})",
     "t_owed": "Shop owes partners ({{n}})",
     "t_due": "{{what}} is due (not recorded this month)",
-    "cash_expect": "After safekeeping/top-ups, opening should be {{n}}"
+    "cash_expect": "After safekeeping/top-ups, opening should be {{n}}",
+    "cash_missing": "{{who}} clocked out in between without a shift close — this gap includes their shift"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
