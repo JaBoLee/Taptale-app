@@ -482,7 +482,7 @@
     "no_moves": "Nothing paid from the drawer this shift",
     "moves_from_receive": "Comes from the Receive page · forgot one? tap below",
     "add_drawer": "Receive / paid from drawer",
-    "need_all": "Fill every field marked * (photo, shift, bills, total, opening and closing cash)",
+    "need_all": "Fill every field marked * (shift, bills, total, opening and closing cash)",
     "save_out": "Close shift + clock out",
     "out_failed": "Shift closed, but clock-out failed: {{why}} · try clock-out again",
     "retry_out": "Clock out again",

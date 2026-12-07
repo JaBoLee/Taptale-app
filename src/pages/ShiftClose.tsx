@@ -76,18 +76,18 @@ export default function ShiftClose() {
   }, [profile])
   useEffect(() => { load() }, [load])
 
-  const missing = { photo: !file, shift: !f.shift_code, bills: f.bill_count === '', total: f.bill_total === '', open: f.cash_open === '', close: f.cash_close === '' }
+  const missing = { photo: false, shift: !f.shift_code, bills: f.bill_count === '', total: f.bill_total === '', open: f.cash_open === '', close: f.cash_close === '' }
   const bad = (k: keyof typeof missing) => (tried && missing[k] ? ' !border-bad' : '')
   /** ลงเวลาออกหลังปิดกะ (ต้องอยู่ในร้านตาม GPS) */
   const clockOut = async () => {
+    // ไม่บังคับ GPS: ลองขอพิกัดแค่ไม่กี่วินาที ไม่ได้ก็ลงเวลาออกโดยไม่มีพิกัด
+    let lat: number | null = null, lng: number | null = null
     try {
-      const pos = await getPosition()
-      const { error } = await sb.rpc('clock', { p_kind: 'out', p_lat: pos.coords.latitude, p_lng: pos.coords.longitude })
-      if (error) {
-        const m = error.message.match(/outside radius: (\d+)/)
-        setOutFailed(true); setMsg({ ok: false, text: t('close.out_failed', { why: m ? t('clock.too_far', { m: m[1] }) : t('clock.failed') }) }); return false
-      }
-    } catch { setOutFailed(true); setMsg({ ok: false, text: t('close.out_failed', { why: t('clock.no_gps') }) }); return false }
+      const pos = await Promise.race([getPosition(), new Promise<never>((_, rej) => setTimeout(() => rej(new Error('t')), 6000))])
+      lat = pos.coords.latitude; lng = pos.coords.longitude
+    } catch { /* ไม่มีพิกัดก็ไปต่อ */ }
+    const { error } = await sb.rpc('clock_out_close', { p_lat: lat, p_lng: lng })
+    if (error) { setOutFailed(true); setMsg({ ok: false, text: t('close.out_failed', { why: t('clock.failed') }) }); return false }
     setOutFailed(false); setOnDuty(false); return true
   }
   const close = async () => {
@@ -143,8 +143,8 @@ export default function ShiftClose() {
       )}
       {!(closedDone && onDuty) && <Card>
         <span className="text-[15px] font-semibold">{t('close.close_shift')}</span>
-        <Field label={`${t('close.photo')} *`} hint={t('close.photo_hint')}>
-          <input type="file" accept="image/*" capture="environment" className={`text-sm${tried && missing.photo ? ' rounded-lg outline outline-2 outline-bad' : ''}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <Field label={t('close.photo')} hint={t('close.photo_hint')}>
+          <input type="file" accept="image/*" className={`text-sm${tried && missing.photo ? ' rounded-lg outline outline-2 outline-bad' : ''}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
         <div className="grid grid-cols-2 gap-2.5">
           <Field label={t('common.date')}><input type="date" className={inputCls} value={f.work_date} onChange={(e) => setF({ ...f, work_date: e.target.value })} /></Field>

@@ -168,3 +168,4 @@ React + Vite + TypeScript + Tailwind, PWA บน GitHub Pages, Supabase (Postgre
 
 ## ลำดับงาน
 1 โครงแอป + Netlify → 2 schema + RLS → 3 ล็อกอิน + i18n → 4 ลงเวลา/กะ → 5 สต๊อก/สูตร → 6 เบียร์สด/ถังเปล่า → 7 ปิดกะ/ลิ้นชัก/ใบเสร็จ/บัญชี → 8 เงินเดือน/ลา → 9 Sheet backup + แท็บต้องสั่ง + LINE
+- 8 ธ.ค. 00:50: Jo/JC ปิดกะไม่ได้ — ดูวิดีโอบอส: ติดที่ **รูปใบปิดกะ** (ถ่ายแล้วกลับมา 'No file chosen' ฟอร์มไม่รับไฟล์ ไม่เกี่ยวกับ GPS) · แก้: รูปไม่บังคับแล้ว (เอา capture ออก เลือกกล้อง/แกลเลอรีได้) · ลงเวลาออกตอนปิดกะไม่ตรวจรัศมี GPS: migration 0026 rpc clock_out_close(lat,lng nullable) เก็บพิกัดถ้ามี (within_radius ตามจริง) · ShiftClose.clockOut รอพิกัดสูงสุด 6 วิ แล้วไปต่อ · ต้องรัน 0026 ก่อนใช้งาน
