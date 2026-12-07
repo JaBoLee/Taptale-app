@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers, type Member } from '../lib/db'
@@ -7,7 +7,7 @@ import { loadPosMonth } from '../components/PosTab'
 
 interface Close { id: string; profile_id: string; work_date: string; shift_code: string | null; bill_count: number | null; bill_total: number | null; cash_open: number; cash_close: number; closed_at: string; cash_reviewed_at?: string | null }
 interface Move { direction: 'in' | 'out'; amount: number; reason: string; created_at: string }
-interface Issue { cur: Close; prev: Close; diff: number; moves: Move[] }
+interface Issue { cur: Close; prev: Close; diff: number; moves: Move[]; prevWho: string | null; curWho: string | null }
 interface PayFix { id: string; work_date: string; shift_code: string | null; bill_no: string | null; amount: number; recorded_as: string; actual: string; note: string | null; created_by: string; created_at: string }
 
 /** บิลประจำ: วันครบกำหนด + วิธีหาว่าเดือนนี้ลงแล้วหรือยัง (ชื่อผู้รับ/หมวด) */
@@ -38,14 +38,17 @@ export default function OwnerHome() {
   }, [])
   const [keep, setKeep] = useState<{ open: boolean; amount: string; holder: string; busy: boolean; msg: { ok: boolean; text: string } | null }>({ open: false, amount: '', holder: '', busy: false, msg: null })
   /** เจ้าของนำเงินจากลิ้นชักไปเก็บ = ย้ายเงิน ไม่ใช่รายจ่าย */
+  const keepLock = useRef(false)
   const saveKeep = async () => {
+    if (keepLock.current) return
     const amount = Number(keep.amount)
     if (!amount || !keep.holder) { setKeep({ ...keep, msg: { ok: false, text: t('owner.keep_need') } }); return }
-    setKeep({ ...keep, busy: true })
+    setKeep({ ...keep, busy: true }); keepLock.current = true
     const { data: u } = await sb.auth.getUser()
     const holderId = keep.holder !== 'bank' ? keep.holder : null
     const note = keep.holder === 'bank' ? t('close.bank') : owners.find((o) => o.id === keep.holder)?.display_name ?? ''
     const { error } = await sb.from('cash_movements').insert({ direction: 'out', amount, reason: 'safekeep', note, holder_id: holderId, created_by: u.user?.id })
+    keepLock.current = false
     setKeep({ open: !!error, amount: error ? keep.amount : '', holder: '', busy: false, msg: error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('owner.keep_saved', { amount: fmtMoney(amount), who: note }) } })
   }
   const [names, setNames] = useState<Record<string, string>>({})
@@ -93,6 +96,15 @@ export default function OwnerHome() {
         sb.from('profiles').select('id', { count: 'exact', head: true }).eq('active', false).is('approved_at', null),
         sb.from('payment_fixes').select('*').gte('work_date', since).order('created_at', { ascending: false }).limit(30),
       ])
+      // คนปิดกะจริง = คนที่ลงเวลาออกใกล้เวลาส่งใบปิดกะที่สุด (ส่งจากเครื่อง/บัญชีคนอื่นได้) · ไม่มีข้อมูล = คนที่ส่ง
+      const { data: att14 } = await sb.from('attendance').select('profile_id, kind, at').eq('kind', 'out').gte('at', since + 'T00:00:00+07:00').order('at')
+      const outs = ((att14 as { profile_id: string; at: string }[]) ?? []).map((a) => ({ id: a.profile_id, t: Date.parse(a.at) }))
+      const closer = (c: Close) => {
+        const t0 = Date.parse(c.closed_at)
+        let best: { id: string; d: number } | null = null
+        for (const o of outs) { const d = Math.abs(o.t - t0); if (o.t <= t0 + 3600e3 && o.t >= t0 - 3 * 3600e3 && (!best || d < best.d)) best = { id: o.id, d } }
+        return best?.id ?? null
+      }
       if (!fx.error) setFixes(((fx.data as PayFix[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })))
       const nm: Record<string, string> = {}
       for (const m of members) nm[m.id] = m.display_name
@@ -109,7 +121,8 @@ export default function OwnerHome() {
       const iss: Issue[] = []
       for (let i = 1; i < C.length; i++) {
         const diff = C[i].cash_open - C[i - 1].cash_close
-        if (Math.abs(diff) > tol && !C[i].cash_reviewed_at) iss.push({ cur: C[i], prev: C[i - 1], diff, moves: M.filter((m) => m.created_at > C[i - 1].closed_at && m.created_at <= C[i].closed_at) })
+        if (Math.abs(diff) > tol && !C[i].cash_reviewed_at) iss.push({ cur: C[i], prev: C[i - 1], diff, prevWho: closer(C[i - 1]), curWho: closer(C[i]),
+          moves: M.filter((m) => m.created_at > C[i - 1].closed_at && m.created_at <= C[i].closed_at) })
       }
       setIssues(iss.reverse())
       const last: Record<string, { kind: string; at: string }> = {}
@@ -206,7 +219,7 @@ export default function OwnerHome() {
           <Row><span className="text-[15px] font-bold text-bad">{t('owner.cash_issues', { n: issues.length })}</span><span className="rounded-full bg-bad px-2.5 py-0.5 text-xs font-bold text-white">{t('owner.only_owner')}</span></Row>
           {issues.slice(0, 5).map((x) => (
             <div key={x.cur.id} className="flex flex-col gap-0.5 border-t border-badline pt-2 text-sm">
-              <Row><span>{t('owner.cash_line', { prev: names[x.prev.profile_id] ?? '–', cur: names[x.cur.profile_id] ?? '–' })}</span><b className="text-bad">{x.diff > 0 ? '+' : ''}{fmtMoney(x.diff)}</b></Row>
+              <Row><span>{t('owner.cash_line', { prev: names[x.prevWho ?? x.prev.profile_id] ?? '–', cur: names[x.curWho ?? x.cur.profile_id] ?? '–' })}{[x.prev, x.cur].map((c, j) => { const who = j ? x.curWho : x.prevWho; return who && who !== c.profile_id ? <span key={j} className="block text-xs text-muted">{t('owner.cash_sent_by', { who: names[who] ?? '–', by: names[c.profile_id] ?? '–', when: fmtDateTime(c.closed_at) })}</span> : null })}</span><b className="text-bad">{x.diff > 0 ? '+' : ''}{fmtMoney(x.diff)}</b></Row>
               <span className="text-xs text-muted">{t('owner.cash_detail', { close: fmtMoney(x.prev.cash_close), open: fmtMoney(x.cur.cash_open), when: fmtDateTime(x.cur.closed_at) })}</span>
               {x.moves.length > 0 && <span className="text-xs text-muted">{t('owner.cash_moves', { list: x.moves.map((m) => `${m.direction === 'out' ? '−' : '+'}${fmtMoney(m.amount)}`).join(', ') })}</span>}
               {review?.id === x.cur.id ? (

@@ -790,7 +790,8 @@
     "q_keep": "Take cash from drawer",
     "t_unpaid": "Expenses waiting for how paid ({{n}})",
     "t_owed": "Shop owes partners ({{n}})",
-    "t_due": "{{what}} is due (not recorded this month)"
+    "t_due": "{{what}} is due (not recorded this month)",
+    "cash_sent_by": "{{who}} closed, submitted from {{by}}'s account ({{when}})"
   },
   "tr": {
     "hint": "Type Thai — English/Burmese are filled in automatically (editable)",
