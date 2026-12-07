@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, fmtTime, loadSettings, loadMembers, loadShiftTypes, type Member } from '../lib/db'
+import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers, type Member } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 import { loadPosMonth } from '../components/PosTab'
 
@@ -96,16 +96,7 @@ export default function OwnerHome() {
         sb.from('profiles').select('id', { count: 'exact', head: true }).eq('active', false).is('approved_at', null),
         sb.from('payment_fixes').select('*').gte('work_date', since).order('created_at', { ascending: false }).limit(30),
       ])
-      // จับคู่ใบปิดกะตามลำดับกะจริง (วันทำงาน + เวลาเริ่มกะ) ไม่ใช่ตามเวลาที่กดส่ง — ส่งช้า/ส่งย้อนหลังก็ยังจับคู่ถูก
-      const types = await loadShiftTypes()
-      const startOf = new Map(types.map((x) => [x.code, x.start_time.slice(0, 5)]))
-      const orderKey = (c: Close) => {
-        const st = c.shift_code ? startOf.get(c.shift_code) : null
-        if (st) return `${c.work_date} ${st}`
-        // ไม่ได้เลือกกะ: ใช้เวลาส่ง (เวลาไทย) ถอยไป 6 ชม. ประมาณเวลาเริ่มกะ
-        const d = new Date(Date.parse(c.closed_at) + 7 * 3600e3 - 6 * 3600e3).toISOString()
-        return `${c.work_date} ${d.slice(11, 16)}`
-      }
+      // จับคู่ตามเวลาส่งใบปิดกะ (เรียงตาม closed_at) — กะดึกส่งหลังเที่ยงคืน work_date จะเป็นวันถัดไป จึงใช้ work_date เรียงไม่ได้
       if (!fx.error) setFixes(((fx.data as PayFix[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })))
       const nm: Record<string, string> = {}
       for (const m of members) nm[m.id] = m.display_name
@@ -117,7 +108,7 @@ export default function OwnerHome() {
       ]).then(([a, b]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0 })))
       setNames(nm)
       const tol = s.cash_tolerance?.amount ?? 0
-      const C = ((closes as Close[]) ?? []).map((c) => ({ ...c, cash_open: Number(c.cash_open), cash_close: Number(c.cash_close) })).sort((x, y) => orderKey(x).localeCompare(orderKey(y)) || x.closed_at.localeCompare(y.closed_at))
+      const C = ((closes as Close[]) ?? []).map((c) => ({ ...c, cash_open: Number(c.cash_open), cash_close: Number(c.cash_close) }))
       const M = ((moves as Move[]) ?? []).map((m) => ({ ...m, amount: Number(m.amount) }))
       const iss: Issue[] = []
       for (let i = 1; i < C.length; i++) {
@@ -222,7 +213,7 @@ export default function OwnerHome() {
           <Row><span className="text-[15px] font-bold text-bad">{t('owner.cash_issues', { n: issues.length })}</span><span className="rounded-full bg-bad px-2.5 py-0.5 text-xs font-bold text-white">{t('owner.only_owner')}</span></Row>
           {issues.slice(0, 5).map((x) => (
             <div key={x.cur.id} className="flex flex-col gap-0.5 border-t border-badline pt-2 text-sm">
-              <Row><span>{t('owner.cash_line', { prev: `${names[x.prev.profile_id] ?? '–'}${x.prev.shift_code ? ` (${x.prev.shift_code} ${fmtDate(x.prev.work_date)})` : ''}`, cur: `${names[x.cur.profile_id] ?? '–'}${x.cur.shift_code ? ` (${x.cur.shift_code} ${fmtDate(x.cur.work_date)})` : ''}` })}</span><b className="text-bad">{x.diff > 0 ? '+' : ''}{fmtMoney(x.diff)}</b></Row>
+              <Row><span>{t('owner.cash_line', { prev: `${names[x.prev.profile_id] ?? '–'} (${fmtDateTime(x.prev.closed_at)})`, cur: `${names[x.cur.profile_id] ?? '–'} (${fmtDateTime(x.cur.closed_at)})` })}</span><b className="text-bad">{x.diff > 0 ? '+' : ''}{fmtMoney(x.diff)}</b></Row>
               <span className="text-xs text-muted">{t('owner.cash_detail', { close: fmtMoney(x.prev.cash_close), open: fmtMoney(x.cur.cash_open), when: fmtDateTime(x.cur.closed_at) })}</span>
               {x.adj !== 0 && <span className="text-xs text-muted">{t('owner.cash_expect', { n: fmtMoney(x.prev.cash_close + x.adj) })}</span>}
               {x.moves.length > 0 && <span className="text-xs text-muted">{t('owner.cash_moves', { list: x.moves.map((m) => `${m.direction === 'out' ? '−' : '+'}${fmtMoney(m.amount)}`).join(', ') })}</span>}
