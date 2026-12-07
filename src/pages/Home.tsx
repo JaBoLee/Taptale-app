@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../lib/auth'
-import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, type ShiftType } from '../lib/db'
+import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
 import { useStockData, menuAvailable, needList, qtyOf } from '../lib/stock'
 import LangSwitch from '../components/LangSwitch'
 import InstallApp from '../components/InstallApp'
@@ -28,10 +28,6 @@ function Tile({ to, tone, label, icon }: { to: string; tone: keyof typeof tileTo
 
 interface Att { kind: 'in' | 'out'; at: string; distance_m: number }
 
-function getPosition(): Promise<GeolocationPosition> {
-  return new Promise((resolve, reject) =>
-    navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }))
-}
 
 function ClockCard() {
   const { t } = useTranslation()
@@ -39,7 +35,7 @@ function ClockCard() {
   const [today, setToday] = useState<Att[]>([])
   const [shift, setShift] = useState<ShiftType | null>(null)
   const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(() => ((window.history.state?.usr as { closedOut?: boolean } | undefined)?.closedOut ? { ok: true, text: t('close.closed_out') } : null))
   const [unclosed, setUnclosed] = useState(false)
 
   const load = useCallback(async () => {
@@ -70,6 +66,11 @@ function ClockCard() {
   const clock = async () => {
     setBusy(true)
     setMsg(null)
+    // พนักงานกดลงเวลาออก → ยังไม่ลงเวลา ไปหน้าปิดกะก่อน (กรอกครบแล้วระบบปิดกะ + ลงเวลาออกให้พร้อมกัน)
+    if (nextKind === 'out' && profile?.role !== 'owner') {
+      const { data: done } = await sb.from('shift_closes').select('id').eq('profile_id', profile!.id).gte('created_at', last ? new Date(new Date(last.at).getTime() - 3 * 3600e3).toISOString() : new Date(Date.now() - 12 * 3600e3).toISOString()).limit(1)
+      if (!done?.length) { setBusy(false); navigate('/shift-close', { state: { clockOut: true } }); return }
+    }
     try {
       const pos = await getPosition()
       const { error } = await sb.rpc('clock', { p_kind: nextKind, p_lat: pos.coords.latitude, p_lng: pos.coords.longitude })
@@ -78,11 +79,6 @@ function ClockCard() {
         setMsg({ ok: false, text: m ? t('clock.too_far', { m: m[1] }) : error.message.includes('location not set') ? t('clock.no_shop') : t('clock.failed') })
       } else {
         setMsg({ ok: true, text: nextKind === 'in' ? t('clock.done_in') : t('clock.done_out') })
-        // พนักงานลงเวลาออก → ไปหน้าปิดกะทันที (ถ้ายังไม่ได้ปิดกะของวันนี้)
-        if (nextKind === 'out' && profile?.role !== 'owner') {
-          const { data: done } = await sb.from('shift_closes').select('id').eq('profile_id', profile!.id).gte('created_at', new Date(Date.now() - 12 * 3600e3).toISOString()).limit(1)
-          if (!done?.length) { navigate('/shift-close', { state: { fromClockOut: true } }); return }
-        }
         load()
       }
     } catch {

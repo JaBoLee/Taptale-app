@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
-import { sb, ymd, uploadPhoto, fmtMoney, fmtTime, loadShiftTypes, type ShiftType } from '../lib/db'
+import { sb, ymd, uploadPhoto, fmtMoney, fmtTime, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 
 const PAYS = ['cash', 'qr', 'card'] as const
@@ -32,7 +32,12 @@ function PayPick({ label, value, tone, onPick }: { label: string; value: Pay | '
 export default function ShiftClose() {
   const { t } = useTranslation()
   const { profile } = useAuth()
-  const fromClockOut = !!(useLocation().state as { fromClockOut?: boolean } | null)?.fromClockOut
+  const navigate = useNavigate()
+  const fromClockOut = !!(useLocation().state as { clockOut?: boolean } | null)?.clockOut
+  // ยังลงเวลาเข้าอยู่ (ยังไม่ออก) → ปิดกะแล้วลงเวลาออกให้ด้วย
+  const [onDuty, setOnDuty] = useState(false)
+  const [outFailed, setOutFailed] = useState(false)
+  const [tried, setTried] = useState(false)
   const [types, setTypes] = useState<ShiftType[]>([])
   const [f, setF] = useState({ work_date: ymd(), shift_code: '', bill_count: '', bill_total: '', cash_open: '', cash_close: '' })
   const [file, setFile] = useState<File | null>(null)
@@ -56,13 +61,30 @@ export default function ShiftClose() {
     setTypes(ty)
     setFixReady(!probe.error) // ตารางยังไม่ถูกสร้าง → ซ่อนส่วนนี้ไว้ก่อน
     setMoves((mv as Move[]) ?? [])
+    const { data: la } = await sb.from('attendance').select('kind, at').eq('profile_id', profile.id).gte('at', new Date(Date.now() - 20 * 3600e3).toISOString()).order('at', { ascending: false }).limit(1)
+    setOnDuty(profile.role !== 'owner' && (la as { kind: string }[] | null)?.[0]?.kind === 'in')
     // ไม่เติมเงินเปิดกะจากกะก่อน: พนักงานต้องนับและกรอกเอง แล้วระบบเทียบให้เจ้าของดู
     setF((p) => ({ ...p, shift_code: p.shift_code || (asg as { shift_code: string | null } | null)?.shift_code || '' }))
   }, [profile])
   useEffect(() => { load() }, [load])
 
+  const missing = { photo: !file, shift: !f.shift_code, bills: f.bill_count === '', total: f.bill_total === '', open: f.cash_open === '', close: f.cash_close === '' }
+  const bad = (k: keyof typeof missing) => (tried && missing[k] ? ' !border-bad' : '')
+  /** ลงเวลาออกหลังปิดกะ (ต้องอยู่ในร้านตาม GPS) */
+  const clockOut = async () => {
+    try {
+      const pos = await getPosition()
+      const { error } = await sb.rpc('clock', { p_kind: 'out', p_lat: pos.coords.latitude, p_lng: pos.coords.longitude })
+      if (error) {
+        const m = error.message.match(/outside radius: (\d+)/)
+        setOutFailed(true); setMsg({ ok: false, text: t('close.out_failed', { why: m ? t('clock.too_far', { m: m[1] }) : t('clock.failed') }) }); return false
+      }
+    } catch { setOutFailed(true); setMsg({ ok: false, text: t('close.out_failed', { why: t('clock.no_gps') }) }); return false }
+    setOutFailed(false); setOnDuty(false); return true
+  }
   const close = async () => {
-    if (!f.cash_close || !f.cash_open) { setMsg({ ok: false, text: t('close.need_cash') }); return }
+    setTried(true)
+    if (Object.values(missing).some(Boolean)) { setMsg({ ok: false, text: t('close.need_all') }); return }
     setBusy(true)
     try {
       const photo = file ? await uploadPhoto(file, 'shift-close') : null
@@ -80,9 +102,11 @@ export default function ShiftClose() {
         })))
         fixFailed = !!e2
       }
-      setMsg(fixFailed ? { ok: false, text: t('fix.save_failed') } : { ok: true, text: t('close.saved') })
       setF({ ...f, bill_count: '', bill_total: '', cash_open: '', cash_close: '' }); setFile(null)
-      setFixes([])
+      setFixes([]); setTried(false)
+      if (onDuty) {
+        if (await clockOut()) { setBusy(false); navigate('/', { state: { closedOut: true } }); return }
+      } else setMsg(fixFailed ? { ok: false, text: t('fix.save_failed') } : { ok: true, text: t('close.saved') })
     } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
     setBusy(false)
   }
@@ -100,23 +124,23 @@ export default function ShiftClose() {
 
   return (
     <Page title={t('close.title')} back="/">
-      {fromClockOut && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
+      {(fromClockOut || onDuty) && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
       <Card>
         <span className="text-[15px] font-semibold">{t('close.close_shift')}</span>
-        <Field label={t('close.photo')} hint={t('close.photo_hint')}>
-          <input type="file" accept="image/*" capture="environment" className="text-sm" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        <Field label={`${t('close.photo')} *`} hint={t('close.photo_hint')}>
+          <input type="file" accept="image/*" capture="environment" className={`text-sm${tried && missing.photo ? ' rounded-lg outline outline-2 outline-bad' : ''}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </Field>
         <div className="grid grid-cols-2 gap-2.5">
           <Field label={t('common.date')}><input type="date" className={inputCls} value={f.work_date} onChange={(e) => setF({ ...f, work_date: e.target.value })} /></Field>
-          <Field label={t('clock.shift')}>
-            <select className={inputCls} value={f.shift_code} onChange={(e) => setF({ ...f, shift_code: e.target.value })}>
+          <Field label={`${t('clock.shift')} *`}>
+            <select className={inputCls + bad('shift')} value={f.shift_code} onChange={(e) => setF({ ...f, shift_code: e.target.value })}>
               <option value="">–</option>{types.map((s) => <option key={s.code} value={s.code}>{s.code}</option>)}
             </select>
           </Field>
-          <Field label={t('close.bills')}><input className={inputCls} inputMode="numeric" value={f.bill_count} onChange={(e) => setF({ ...f, bill_count: e.target.value })} /></Field>
-          <Field label={t('close.bill_total')}><input className={inputCls} inputMode="decimal" value={f.bill_total} onChange={(e) => setF({ ...f, bill_total: e.target.value })} /></Field>
-          <Field label={t('close.cash_open')} hint={t('close.cash_open_hint')}><input className={inputCls} inputMode="decimal" value={f.cash_open} onChange={(e) => setF({ ...f, cash_open: e.target.value })} /></Field>
-          <Field label={t('close.cash_close')}><input className={inputCls} inputMode="decimal" value={f.cash_close} onChange={(e) => setF({ ...f, cash_close: e.target.value })} /></Field>
+          <Field label={`${t('close.bills')} *`}><input className={inputCls + bad('bills')} inputMode="numeric" value={f.bill_count} onChange={(e) => setF({ ...f, bill_count: e.target.value })} /></Field>
+          <Field label={`${t('close.bill_total')} *`}><input className={inputCls + bad('total')} inputMode="decimal" value={f.bill_total} onChange={(e) => setF({ ...f, bill_total: e.target.value })} /></Field>
+          <Field label={`${t('close.cash_open')} *`} hint={t('close.cash_open_hint')}><input className={inputCls + bad('open')} inputMode="decimal" value={f.cash_open} onChange={(e) => setF({ ...f, cash_open: e.target.value })} /></Field>
+          <Field label={`${t('close.cash_close')} *`}><input className={inputCls + bad('close')} inputMode="decimal" value={f.cash_close} onChange={(e) => setF({ ...f, cash_close: e.target.value })} /></Field>
         </div>
         {fixReady && (
           <div className="flex flex-col gap-2.5 border-t border-line pt-3">
@@ -157,7 +181,8 @@ export default function ShiftClose() {
           </div>
         )}
         <Msg msg={msg} />
-        <Button variant="primary" disabled={busy} onClick={close}>{t('close.save')}</Button>
+        {outFailed && <Button disabled={busy} onClick={async () => { setBusy(true); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{t('close.retry_out')}</Button>}
+        <Button variant="primary" disabled={busy} onClick={close}>{t(onDuty ? 'close.save_out' : 'close.save')}</Button>
       </Card>
 
       <Card>

@@ -158,3 +158,9 @@ export function errText(e: unknown): string {
   const m = (e as { message?: string }).message
   return m ?? String(e)
 }
+
+/** พิกัดปัจจุบัน (ใช้ลงเวลา) */
+export function getPosition(): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) =>
+    navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }))
+}
