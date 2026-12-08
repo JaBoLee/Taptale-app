@@ -2,7 +2,7 @@
 // 1) รูปใบเสร็จจากแอปที่ยังไม่อยู่ใน Drive → อัปโหลดเข้า "บิลลงบัญชีแล้ว" · รูปที่พนักงานส่งแบบถ่ายรูปอย่างเดียว → AI อ่านเติมยอด/รายการ
 // 2) ไฟล์ใหม่ใน "บิลรอลงบัญชี" → ย่อรูป → Claude Haiku อ่าน 1 ครั้ง → receipts (kind inbox, pending) + รายการสินค้า → ย้ายไป "บิลลงบัญชีแล้ว"
 //    ร้านประจำ: ชื่อสินค้าใช้จากรหัสที่เคยยืนยัน (sku_map) หรือชื่อที่เคยซื้อที่ใกล้เคียง · สลิป: จับคู่กับรายจ่ายที่ยังไม่จ่าย (ไม่ลงซ้ำ)
-// secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive), ANTHROPIC_API_KEY · ไม่บังคับ: AI_MODEL
+// secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive.file — ไม่ต้องตรวจสอบแอป), GOOGLE_SA_JSON (กุญแจ Service Account: ใช้อ่าน/ย้ายไฟล์ในโฟลเดอร์ "บิลรอลงบัญชี" ที่แชร์ให้), ANTHROPIC_API_KEY · ไม่บังคับ: AI_MODEL
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 
 const cors = {
@@ -29,6 +29,28 @@ async function googleToken(): Promise<string> {
   if (!tokenScope) { // บางครั้ง Google ไม่ส่ง scope มากับการรีเฟรช → ถาม tokeninfo
     try { tokenScope = String((await (await fetch('https://oauth2.googleapis.com/tokeninfo?access_token=' + d.access_token)).json()).scope ?? '') } catch { /* ไม่เป็นไร */ }
   }
+  return d.access_token
+}
+/** Service Account: อ่าน/ย้ายไฟล์ที่คนอื่นอัปโหลดในโฟลเดอร์ที่แชร์ให้ (ไม่ใช้สิทธิ์ drive เต็มของ OAuth ที่ถูกเพิกถอนบ่อย) */
+let saEmail = ''
+const b64u = (b: ArrayBuffer | string) => btoa(typeof b === 'string' ? b : String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+async function saToken(): Promise<string | null> {
+  const raw = Deno.env.get('GOOGLE_SA_JSON')
+  if (!raw) return null
+  const key = JSON.parse(raw) as { client_email: string; private_key: string }
+  saEmail = key.client_email
+  const now = Math.floor(Date.now() / 1000)
+  const head = b64u(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))
+  const claim = b64u(JSON.stringify({ iss: key.client_email, scope: 'https://www.googleapis.com/auth/drive', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 }))
+  const der = Uint8Array.from(atob(key.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')), (c) => c.charCodeAt(0))
+  const ck = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign'])
+  const sig = b64u(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', ck, new TextEncoder().encode(`${head}.${claim}`)))
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: `${head}.${claim}.${sig}` }),
+  })
+  const d = await res.json()
+  if (!d.access_token) throw new Error('google_auth: service account ' + JSON.stringify(d))
   return d.access_token
 }
 async function g(token: string, url: string, init: RequestInit = {}) {
@@ -364,26 +386,28 @@ Deno.serve(async (req) => {
   const res = { uploaded: 0, cleaned: 0, app_read: 0, read: 0, moved: 0, failed: 0, left: 0, errors: [] as string[] }
   try {
     const gt = await googleToken()
+    const sa = await saToken() // อ่าน/ย้ายไฟล์ในโฟลเดอร์ที่แชร์ให้ (ถ้าไม่ตั้ง ใช้โทเคน OAuth)
+    const rd = sa ?? gt
     const folders = await ensureFolders(gt, sb)
     res.uploaded = await pushAppPhotos(gt, sb, folders.done)
     try { res.cleaned = await cleanStorage(sb) } catch (e) { res.errors.push('clean: ' + String(e).slice(0, 200)) }
     if (!Deno.env.get('ANTHROPIC_API_KEY')) return json({ ok: true, ...res, note: 'no_ai_key', folders })
     try { res.app_read = await readAppPhotos(sb, MAX_PER_RUN) } catch (e) { res.errors.push('app: ' + String(e).slice(0, 200)) }
     const q = encodeURIComponent(`'${folders.inbox}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/pdf')`)
-    const list = await g(gt, `${DRIVE}?q=${q}&orderBy=createdTime&pageSize=100&fields=files(id,name,mimeType,webViewLink,thumbnailLink,size,createdTime)`)
+    const list = await g(rd, `${DRIVE}?q=${q}&orderBy=createdTime&pageSize=100&fields=files(id,name,mimeType,webViewLink,thumbnailLink,size,createdTime)`)
     const files = (list.files ?? []) as Parameters<typeof processFile>[2][]
     ;(res as Record<string, unknown>).found = files.length
     // โทเคนแบบ drive.file มองไม่เห็นไฟล์ที่คนอื่น/แอปอื่นอัปโหลด → แจ้งให้เห็น
-    if (!/auth\/drive(\s|$|\))/.test(tokenScope + ' ')) res.errors.push(`โทเคน Google ไม่มีสิทธิ์ Drive เต็ม (scope: ${tokenScope || '?'}) — มองไม่เห็นไฟล์ที่อัปโหลดเอง ต้องสร้างโทเคนใหม่`)
+    if (!sa && !/auth\/drive(\s|$|\))/.test(tokenScope + ' ')) res.errors.push(`ยังไม่ได้ตั้ง GOOGLE_SA_JSON และโทเคน Google ไม่มีสิทธิ์ Drive เต็ม (scope: ${tokenScope || '?'}) — มองไม่เห็นไฟล์ที่คนอื่นอัปโหลด`)
     res.left = Math.max(0, files.length - MAX_PER_RUN)
     for (const f of files.slice(0, MAX_PER_RUN)) {
       try {
-        const r = await processFile(gt, sb, f, folders)
+        const r = await processFile(rd, sb, f, folders)
         if (r === 'read') res.read++; else if (r === 'moved') res.moved++; else { res.failed++; res.errors.push(`${f.name}: ${r}`) }
       } catch (e) { res.failed++; res.errors.push(`${f.name}: ${String(e).slice(0, 200)}`) }
     }
     await sb.from('app_settings').upsert({ key: 'receipt_inbox_last', value: { at: new Date().toISOString(), ...res }, updated_at: new Date().toISOString() })
-    return json({ ok: true, ...res, folders, scope: tokenScope })
+    return json({ ok: true, ...res, folders, scope: tokenScope, sa: saEmail || null })
   } catch (e) {
     console.error(e)
     const detail = String(e).slice(0, 300)
