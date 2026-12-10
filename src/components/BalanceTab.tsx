@@ -3,6 +3,8 @@ import { useTranslation } from 'react-i18next'
 import { sb, ymd, fmtMoney, fmtDate } from '../lib/db'
 import { Button, Card, Empty, Field, Msg, Row, inputCls } from './ui'
 
+const RESERVE_PREFIX = 'KBank วิชัย'
+
 type Kind = 'opening' | 'owner_in' | 'repay' | 'owner_out' | 'adjust'
 interface Move { id: string; move_date: string; kind: Kind; amount: number; person: string | null; note: string | null; evidence_url: string | null }
 interface Check { id: string; check_date: string; account: string; amount: number; note: string | null; created_at: string }
@@ -41,6 +43,8 @@ export function BalanceTab() {
   useEffect(() => { load() }, [load])
 
   const bookTotal = total(book)
+  const reserveAcct = accounts.find((a) => a.startsWith(RESERVE_PREFIX))
+  const reserveActual = reserveAcct && actual[reserveAcct] !== undefined && actual[reserveAcct] !== '' ? Number(actual[reserveAcct]) || 0 : null
   const actualTotal = accounts.reduce((n, a) => n + (Number(actual[a]) || 0), 0)
   const filled = accounts.some((a) => actual[a] !== undefined && actual[a] !== '')
   const diff = Math.round((actualTotal - bookTotal) * 100) / 100
@@ -103,8 +107,14 @@ export function BalanceTab() {
         <span className="text-[15px] font-semibold">{t('bal.check_title', { d: fmtDate(date) })}</span>
         <span className="text-xs text-muted">{t('bal.check_hint')}</span>
         {accounts.map((a) => (
-          <Field key={a} label={a}><input className={inputCls} inputMode="decimal" value={actual[a] ?? ''} onChange={(e) => setActual({ ...actual, [a]: e.target.value })} /></Field>
+          <Field key={a} label={a.startsWith(RESERVE_PREFIX) ? `${a} · ${t('bal.reserve_tag')}` : a}><input className={inputCls} inputMode="decimal" value={actual[a] ?? ''} onChange={(e) => setActual({ ...actual, [a]: e.target.value })} /></Field>
         ))}
+        {reserveActual !== null && (
+          <div className="flex flex-col gap-1 rounded-xl bg-paper p-2.5 text-sm tabular-nums">
+            <Row><span>{t('bal.reserve')}</span><b>{fmtMoney(reserveActual)}</b></Row>
+            <span className="text-xs text-muted">{t('bal.reserve_hint')}</span>
+          </div>
+        )}
         {filled && (
           <div className="flex flex-col gap-1 rounded-xl bg-paper p-2.5 text-sm tabular-nums">
             <Row><span>{t('bal.actual')}</span><b>{fmtMoney(actualTotal)}</b></Row>

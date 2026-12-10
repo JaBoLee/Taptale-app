@@ -1081,7 +1081,10 @@
     "k_owner_in": "Owner top-up/loan",
     "k_repay": "Loan repayment",
     "k_owner_out": "Owner withdrawal",
-    "k_adjust": "Adjustment"
+    "k_adjust": "Adjustment",
+    "reserve_tag": "Emergency reserve",
+    "reserve": "Shop emergency reserve (already included in the actual total)",
+    "reserve_hint": "On the 20th each month 5,000 moves from SCB Vichai to here. It is an internal transfer, not an expense (total unchanged)"
   },
   "more": {
     "g_people": "People",
