@@ -8,6 +8,7 @@ import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../co
 import { PosTab, loadPosMonth } from '../components/PosTab'
 import { entityFor } from '../../supabase/functions/account-sync/logic'
 import { BalanceTab } from '../components/BalanceTab'
+import { BankMailTab } from '../components/BankMailTab'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
@@ -935,7 +936,7 @@ export default function Accounting() {
   const [owed, setOwed] = useState<Entry[]>([])
   const q = new URLSearchParams(window.location.search)
   const [showNew, setShowNew] = useState(q.get('new') === '1')
-  const [tool, setTool] = useState<'' | 'pos' | 'cash' | 'bal'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bal' || x === 'cash' ? x : '' })
+  const [tool, setTool] = useState<'' | 'pos' | 'cash' | 'bal' | 'bank'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bal' || x === 'cash' || x === 'bank' ? x : '' })
   const [owners, setOwners] = useState<Member[]>([])
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
@@ -1046,7 +1047,7 @@ export default function Accounting() {
         <summary className="min-h-9 cursor-pointer text-[15px] font-semibold">{t('acct.tools')}</summary>
         <div className="flex flex-col gap-3 pt-2">
           <Seg label={t('acct.tools')} value={tool || 'none'} onChange={(v) => setTool(v === 'none' ? '' : v)} options={[
-            { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }, { value: 'none', label: '–' }]} />
+            { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }, { value: 'bank', label: t('bank.tab') }, { value: 'none', label: '–' }]} />
           <InboxPanel onDone={load} />
           <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button><Button small onClick={exportCsv}>CSV</Button></div>
           {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
@@ -1055,6 +1056,7 @@ export default function Accounting() {
       {tool === 'cash' && <CashTab month={month} owners={owners} />}
       {tool === 'pos' && <PosTab month={month} />}
       {tool === 'bal' && <BalanceTab />}
+      {tool === 'bank' && <BankMailTab onDone={load} />}
       <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
     </Page>
   )

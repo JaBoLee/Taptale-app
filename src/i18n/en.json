@@ -1095,5 +1095,27 @@
     "kegs_sub": "Receive kegs · cost goes to expenses automatically",
     "schedule_sub": "Shifts · leave requests",
     "close_sub": "Opens by itself after clock-out"
+  },
+  "bank": {
+    "tab": "Bank email",
+    "title": "Expenses from bank emails",
+    "hint": "Tap to pull, then sign in to the shop Google mailbox (read-only). Only shop-account transactions are kept; others are dropped at once. No token is stored.",
+    "no_client": "Google Client ID for this button is not set yet",
+    "pull": "Pull from bank emails",
+    "busy": "Pulling…",
+    "pulled": "Pulled {{n}} new (skipped {{s}} not shop accounts)",
+    "failed": "Pull failed {{e}}",
+    "none": "Nothing waiting for confirmation",
+    "balance": "Balance",
+    "guess": "From history: category {{c}}",
+    "dup": "May duplicate a posted entry (same amount and day)",
+    "link": "Matches {{v}} ({{d}}) · link",
+    "create": "Post as new expense",
+    "ignore": "Do not post",
+    "desc": "From bank email · {{a}}",
+    "check": "Checked from bank email",
+    "flows": "Estimated money in",
+    "flows_hint": "From the balance difference between two consecutive emails (all incoming transfers), compared with POS transfer sales in the same window. Cash excluded.",
+    "vs_pos": "POS transfer {{p}} · diff {{d}}"
   }
 }
