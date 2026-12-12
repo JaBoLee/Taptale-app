@@ -25,6 +25,7 @@ import Payroll from './pages/Payroll'
 import Settings from './pages/Settings'
 import OwnerHome from './pages/OwnerHome'
 import Dashboard from './pages/Dashboard'
+import { DutyReport, DutySetup } from './pages/Duties'
 
 function NotConfigured() {
   const { t } = useTranslation()
@@ -76,6 +77,8 @@ function Routed() {
         <Route path="/items/:id" element={O(<ItemEdit />)} />
         <Route path="/menus/:id" element={O(<MenuEdit />)} />
         <Route path="/settings" element={O(<Settings />)} />
+        <Route path="/duties" element={O(<DutySetup />)} />
+        <Route path="/duties/report" element={O(<DutyReport />)} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Layout>

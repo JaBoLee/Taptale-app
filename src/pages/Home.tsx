@@ -7,6 +7,7 @@ import { useStockData, menuAvailable, needList, qtyOf } from '../lib/stock'
 import LangSwitch from '../components/LangSwitch'
 import InstallApp from '../components/InstallApp'
 import { Button, Card, LinkButton, Msg, Pill, Row } from '../components/ui'
+import StaffDuties from '../components/StaffDuties'
 
 const tileTone = {
   teal: 'bg-tealbg text-tealink',
@@ -29,7 +30,7 @@ function Tile({ to, tone, label, icon }: { to: string; tone: keyof typeof tileTo
 interface Att { kind: 'in' | 'out'; at: string; distance_m: number }
 
 
-function ClockCard() {
+function ClockCard({ onClocked }: { onClocked: () => void }) {
   const { t } = useTranslation()
   const { profile } = useAuth()
   const [today, setToday] = useState<Att[]>([])
@@ -66,11 +67,8 @@ function ClockCard() {
   const clock = async () => {
     setBusy(true)
     setMsg(null)
-    // พนักงานกดลงเวลาออก → ยังไม่ลงเวลา ไปหน้าปิดกะก่อน (กรอกครบแล้วระบบปิดกะ + ลงเวลาออกให้พร้อมกัน)
-    if (nextKind === 'out' && profile?.role !== 'owner') {
-      const { data: done } = await sb.from('shift_closes').select('id').eq('profile_id', profile!.id).gte('created_at', last ? new Date(new Date(last.at).getTime() - 3 * 3600e3).toISOString() : new Date(Date.now() - 12 * 3600e3).toISOString()).limit(1)
-      if (!done?.length) { setBusy(false); navigate('/shift-close', { state: { clockOut: true } }); return }
-    }
+    // พนักงานกดลงเวลาออก → ไปหน้าปิดกะเสมอ (ตรวจหน้าที่บังคับ ปิดกะ แล้วลงเวลาออกที่นั่น)
+    if (nextKind === 'out' && profile?.role !== 'owner') { setBusy(false); navigate('/shift-close', { state: { clockOut: true } }); return }
     try {
       const pos = await getPosition()
       const { error } = await sb.rpc('clock', { p_kind: nextKind, p_lat: pos.coords.latitude, p_lng: pos.coords.longitude })
@@ -79,7 +77,7 @@ function ClockCard() {
         setMsg({ ok: false, text: m ? t('clock.too_far', { m: m[1] }) : error.message.includes('location not set') ? t('clock.no_shop') : t('clock.failed') })
       } else {
         setMsg({ ok: true, text: nextKind === 'in' ? t('clock.done_in') : t('clock.done_out') })
-        load()
+        load(); onClocked()
       }
     } catch {
       setMsg({ ok: false, text: t('clock.no_gps') })
@@ -111,6 +109,7 @@ export default function Home() {
   const { profile, signOut } = useAuth()
   const { data } = useStockData()
   const [emptyKegs, setEmptyKegs] = useState(0)
+  const [dutyKey, setDutyKey] = useState(0)
   const isOwner = profile?.role === 'owner' && profile.active
 
   useEffect(() => {
@@ -154,7 +153,8 @@ export default function Home() {
     <main className="mx-auto flex w-full max-w-md flex-col gap-3 px-4 pb-[calc(7rem+var(--badge-h,0px))] pt-5">
       {header}
       <InstallApp />
-      <ClockCard />
+      <ClockCard onClocked={() => setDutyKey((k) => k + 1)} />
+      <StaffDuties me={profile.id} refreshKey={dutyKey} />
 
       <Link to="/receipt" className="flex min-h-[76px] items-center gap-3.5 rounded-[18px] bg-amberbg p-4 text-ink">
         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] bg-amber">

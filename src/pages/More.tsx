@@ -15,6 +15,8 @@ export default function More() {
   const groups: { title: string; items: Item[] }[] = owner ? [
     { title: t('more.g_people'), items: [
       { to: '/users', label: t('owner.l_users'), sub: t('more.users_sub') },
+      { to: '/duties', label: t('duty.setup_title'), sub: t('duty.more_sub') },
+      { to: '/duties/report', label: t('duty.report'), sub: t('duty.report_sub') },
       { to: '/team', label: t('owner.l_team') },
       { to: '/payroll', label: t('owner.l_payroll') },
     ] },

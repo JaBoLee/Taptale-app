@@ -4,6 +4,8 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
 import { sb, ymd, uploadPhoto, fmtMoney, fmtTime, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
+import DutyList from '../components/DutyList'
+import { currentSession, myShiftDuties, blocking, saveSession, type DutyRow, type Session } from '../lib/duties'
 
 const PAYS = ['cash', 'qr', 'card'] as const
 type Pay = typeof PAYS[number]
@@ -50,6 +52,9 @@ export default function ShiftClose() {
   const [fx, setFx] = useState({ bill_no: '', amount: '', recorded_as: '' as Pay | '', actual: '' as Pay | '', note: '' })
   const [fixMsg, setFixMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [fixReady, setFixReady] = useState(false)
+  const [sess, setSess] = useState<Session | null>(null)
+  const [duties, setDuties] = useState<DutyRow[]>([])
+  const [handover, setHandover] = useState('')
 
   const load = useCallback(async () => {
     if (!profile) return
@@ -70,6 +75,9 @@ export default function ShiftClose() {
     if (duty && last) {
       const { data: sc } = await sb.from('shift_closes').select('id').eq('profile_id', profile.id).gte('created_at', last.at).limit(1)
       setClosedDone(!!sc?.length)
+      const se = await currentSession(profile.id)
+      setSess(se)
+      setDuties(se ? await myShiftDuties(profile.id, se) : [])
     }
     // ไม่เติมเงินเปิดกะจากกะก่อน: พนักงานต้องนับและกรอกเอง แล้วระบบเทียบให้เจ้าของดู
     setF((p) => ({ ...p, shift_code: p.shift_code || (asg as { shift_code: string | null } | null)?.shift_code || '' }))
@@ -80,6 +88,13 @@ export default function ShiftClose() {
   const bad = (k: keyof typeof missing) => (tried && missing[k] ? ' !border-bad' : '')
   /** ลงเวลาออกหลังปิดกะ (ต้องอยู่ในร้านตาม GPS) */
   const clockOut = async () => {
+    // หน้าที่บังคับต้องครบก่อนลงเวลาออก
+    if (sess && profile) {
+      const fresh = await myShiftDuties(profile.id, sess)
+      setDuties(fresh)
+      if (blocking(fresh).length) { setMsg({ ok: false, text: t('duty.need_first') }); return false }
+      await saveSession(profile.id, sess).catch(() => undefined)
+    }
     // ไม่บังคับ GPS: ลองขอพิกัดแค่ไม่กี่วินาที ไม่ได้ก็ลงเวลาออกโดยไม่มีพิกัด
     let lat: number | null = null, lng: number | null = null
     try {
@@ -93,6 +108,7 @@ export default function ShiftClose() {
   const close = async () => {
     setTried(true)
     if (Object.values(missing).some(Boolean)) { setMsg({ ok: false, text: t('close.need_all') }); return }
+    if (onDuty && dutyLeft.length) { setMsg({ ok: false, text: t('duty.need_first') }); return }
     setBusy(true)
     try {
       const photo = file ? await uploadPhoto(file, 'shift-close') : null
@@ -100,6 +116,7 @@ export default function ShiftClose() {
         profile_id: profile?.id, work_date: f.work_date, shift_code: f.shift_code || null,
         bill_count: f.bill_count ? Number(f.bill_count) : null, bill_total: f.bill_total ? Number(f.bill_total) : null,
         cash_open: Number(f.cash_open), cash_close: Number(f.cash_close), photo_path: photo,
+        ...(handover.trim() ? { handover_note: handover.trim() } : {}),
       }).select('id').single()
       if (error) throw error
       let fixFailed = false
@@ -111,7 +128,7 @@ export default function ShiftClose() {
         fixFailed = !!e2
       }
       setF({ ...f, bill_count: '', bill_total: '', cash_open: '', cash_close: '' }); setFile(null)
-      setFixes([]); setTried(false)
+      setFixes([]); setTried(false); setHandover('')
       if (onDuty) {
         setClosedDone(true)
         if (await clockOut()) { setBusy(false); navigate('/', { state: { closedOut: true } }); return }
@@ -129,16 +146,28 @@ export default function ShiftClose() {
     setFixMsg(null)
   }
   const effect = cashEffect(fixes)
+  const dutyLeft = blocking(duties)
+  const reloadDuties = async () => { if (sess && profile) setDuties(await myShiftDuties(profile.id, sess)) }
   const moveNet = moves.reduce((n, x) => n + (x.direction === 'in' ? 1 : -1) * Number(x.amount), 0)
 
   return (
     <Page title={t('close.title')} back="/">
       {(fromClockOut || onDuty) && !closedDone && <div className="rounded-2xl bg-amberbg px-4 py-3 text-sm font-semibold text-amberink">{t('close.after_clockout')}</div>}
+      {onDuty && duties.length > 0 && (
+        <Card tone={dutyLeft.length ? 'warn' : undefined}>
+          <Row>
+            <span className="text-[15px] font-bold">{t('duty.before_out')}</span>
+            {dutyLeft.length ? <Pill tone="bad">{t('duty.left', { n: dutyLeft.length })}</Pill> : <Pill tone="ok">{t('duty.all_done')}</Pill>}
+          </Row>
+          <DutyList rows={duties.filter((r) => r.duty.check_kind !== 'auto_close')} date={sess?.date ?? ymd()} onChange={reloadDuties} allowCant />
+          {dutyLeft.length > 0 && <span className="text-xs text-amberink">{t('duty.cant_hint')}</span>}
+        </Card>
+      )}
       {closedDone && onDuty && (
         <Card>
           <span className="text-[15px] font-semibold">{t('close.done_need_out')}</span>
           <Msg msg={msg} />
-          <Button variant="primary" disabled={busy} onClick={async () => { setBusy(true); setMsg(null); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{busy ? t('clock.locating') : t('clock.clock_out')}</Button>
+          <Button variant="primary" disabled={busy || dutyLeft.length > 0} onClick={async () => { setBusy(true); setMsg(null); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{busy ? t('clock.locating') : t('clock.clock_out')}</Button>
         </Card>
       )}
       {!(closedDone && onDuty) && <Card>
@@ -196,9 +225,12 @@ export default function ShiftClose() {
             )}
           </div>
         )}
+        {sess && <Field label={t('duty.handover')} hint={t('duty.handover_hint')}>
+          <textarea className={inputCls + ' h-20 py-2'} value={handover} onChange={(e) => setHandover(e.target.value)} />
+        </Field>}
         <Msg msg={msg} />
         {outFailed && <Button disabled={busy} onClick={async () => { setBusy(true); if (await clockOut()) navigate('/', { state: { closedOut: true } }); setBusy(false) }}>{t('close.retry_out')}</Button>}
-        <Button variant="primary" disabled={busy} onClick={close}>{t(onDuty ? 'close.save_out' : 'close.save')}</Button>
+        <Button variant="primary" disabled={busy || (onDuty && dutyLeft.length > 0)} onClick={close}>{t(onDuty ? 'close.save_out' : 'close.save')}</Button>
       </Card>}
 
       <Card>

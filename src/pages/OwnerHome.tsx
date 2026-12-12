@@ -4,6 +4,8 @@ import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers, type Member } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 import { loadPosMonth } from '../components/PosTab'
+import OwnerDuties from '../components/OwnerDuties'
+import { useAuth } from '../lib/auth'
 
 interface Close { id: string; profile_id: string; work_date: string; shift_code: string | null; bill_count: number | null; bill_total: number | null; cash_open: number; cash_close: number; closed_at: string; cash_reviewed_at?: string | null }
 interface Move { direction: 'in' | 'out'; amount: number; reason: string; created_at: string }
@@ -20,6 +22,7 @@ const DUE = [
 
 export default function OwnerHome() {
   const { t } = useTranslation()
+  const { profile } = useAuth()
   const [issues, setIssues] = useState<Issue[]>([])
   const [gAuth, setGAuth] = useState(false)
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
@@ -155,6 +158,7 @@ export default function OwnerHome() {
 
   return (
     <Page title={t('nav.today')}>
+      {profile && <OwnerDuties me={profile.id} />}
       <div className="grid grid-cols-2 gap-2.5">
         <div className="col-span-2 flex flex-col gap-2 rounded-[18px] bg-ink p-3.5 text-white">
           <span className="text-xs text-herosub">{range.from === today && range.to === today ? t('owner.kpi_sales') : t('owner.sales_range')}</span>
