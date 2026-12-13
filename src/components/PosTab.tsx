@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, addDays, fmtMoney, fmtDate, fmtDateTime, fmtTime, loadMembers } from '../lib/db'
 import { Button, Card, Empty, Field, Msg, Row, inputCls } from './ui'
-import { dailyRows, fixCandidates, fixSplit, posKey, type PayFix, type PosBill, type PosItem, type Rule } from '../../supabase/functions/account-sync/logic'
+import { CLOSE_SALES_FROM, closeDayRows, dailyRows, fixCandidates, fixSplit, posKey, type CloseFix, type CloseRow, type PayFix, type PosBill, type PosItem, type Rule } from '../../supabase/functions/account-sync/logic'
 
 type Bill = PosBill & { split: Record<string, number> | null }
 interface SheetState { sheet_url?: string; last_pull?: string; last_push?: string; last_error?: string | null }
@@ -26,13 +26,14 @@ export async function loadPosMonth(from: string, to: string) {
     }
     return out
   }
-  const [bills, items, map, closes, rules, cfgRow] = await Promise.all([
+  const [bills, items, map, closes, rules, cfgRow, cfix] = await Promise.all([
     paged<Bill>((a, b) => sb.from('pos_bills').select('*').gte('business_date', from).lt('business_date', to).order('sold_at').range(a, b)),
     paged<PosItem>((a, b) => sb.from('pos_items').select('*').gte('business_date', from).lt('business_date', to).order('sold_at').range(a, b)),
     paged<{ pos_key: string; category: string; glass_ml: number | null }>((a, b) => sb.from('pos_menu_map').select('*').order('pos_key').range(a, b)),
-    paged<ShiftRow>((a, b) => sb.from('shift_closes').select('closed_at, bill_total, bill_count, shift_code, profile_id').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${to}T12:00:00+07:00`).range(a, b)),
+    paged<ShiftRow>((a, b) => sb.from('shift_closes').select('id, closed_at, bill_total, bill_count, shift_code, profile_id, pay_qr, pay_cash, pay_card').gte('closed_at', `${from}T00:00:00+07:00`).lt('closed_at', `${to}T12:00:00+07:00`).range(a, b)),
     paged<Rule>((a, b) => sb.from('entity_rules').select('channel, from_date, entity').order('id').range(a, b)),
     sb.from('app_settings').select('value').eq('key', 'account_sync').maybeSingle(),
+    to > CLOSE_SALES_FROM ? paged<CloseFix>((a, b) => sb.from('payment_fixes').select('shift_close_id, amount, recorded_as, actual').gte('work_date', addDays(from < CLOSE_SALES_FROM ? CLOSE_SALES_FROM : from, -1)).range(a, b)) : Promise.resolve([] as CloseFix[]),
   ])
   const cfg = ((cfgRow as { data: { value: SyncCfg } | null }).data?.value ?? {}) as SyncCfg
   const cutoff = Number(cfg.cutoff_hour ?? 6)
@@ -46,12 +47,17 @@ export async function loadPosMonth(from: string, to: string) {
     if (c.bill_total != null) shiftBy.set(d, (shiftBy.get(d) ?? 0) + Number(c.bill_total))
   }
   const cat = new Map(map.map((m) => [m.pos_key, m.category]))
-  const days = dailyRows(bills.map((b) => ({ ...b, gross: +b.gross, discount: +b.discount, received: +b.received })),
-    items.map((i) => ({ ...i, amount: +i.amount, discount: +i.discount, qty: +i.qty })), rules, (n) => cat.get(posKey(n)) ?? 'other', shiftBy)
-  return { bills, items, map, rules, cfg, days, shiftsOf }
+  // ตั้งแต่ CLOSE_SALES_FROM ยอดขายมาจากใบปิดกะ · ข้อมูล POS ก่อนหน้าเก็บเป็นประวัติ
+  const oldBills = bills.filter((b) => b.business_date < CLOSE_SALES_FROM)
+  const oldItems = items.filter((i) => i.business_date < CLOSE_SALES_FROM)
+  const closeDays = closeDayRows(closes as unknown as CloseRow[], cfix, rules, cutoff).filter((d) => d.date >= from && d.date < to)
+  const posDays = dailyRows(oldBills.map((b) => ({ ...b, gross: +b.gross, discount: +b.discount, received: +b.received })),
+    oldItems.map((i) => ({ ...i, amount: +i.amount, discount: +i.discount, qty: +i.qty })), rules, (n) => cat.get(posKey(n)) ?? 'other', shiftBy)
+  const days = [...posDays, ...closeDays]
+  return { bills: oldBills, items: oldItems, map, rules, cfg, days, shiftsOf }
 }
 
-interface ShiftRow { closed_at: string; bill_total: number | null; bill_count: number | null; shift_code: string | null; profile_id: string }
+interface ShiftRow { id: string; pay_qr: number | null; pay_cash: number | null; pay_card: number | null; closed_at: string; bill_total: number | null; bill_count: number | null; shift_code: string | null; profile_id: string }
 
 /** บัญชี → POS: สถานะ Sheet บัญชี · ยอดขายรายวัน · บิลจ่ายผสมรอแบ่ง · เมนูที่ยังไม่จัดหมวด */
 export function PosTab({ month }: { month: string }) {
@@ -71,7 +77,7 @@ export function PosTab({ month }: { month: string }) {
     const [{ data: s }, d] = await Promise.all([sb.from('app_settings').select('value').eq('key', 'account_sheet').maybeSingle(), loadPosMonth(from, to)])
     setSt(((s as { value: SheetState } | null)?.value ?? {}) as SheetState)
     setData(d)
-    const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual, receipt_no, applied_at').gte('work_date', from).lt('work_date', to).order('work_date')
+    const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual, receipt_no, applied_at').gte('work_date', from).lt('work_date', to < CLOSE_SALES_FROM ? to : CLOSE_SALES_FROM).order('work_date')
     setFixes(((fx as PayFix[] | null) ?? []).map((f) => ({ ...f, amount: Number(f.amount) })))
   }, [month])
   useEffect(() => { load() }, [load])

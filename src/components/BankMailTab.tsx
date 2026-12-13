@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, fmtMoney, fmtDateTime } from '../lib/db'
 import { acctKeys, fetchBankTxns, getGmailToken } from '../lib/bankMail'
-import { billParts } from '../../supabase/functions/account-sync/logic'
+import { billParts, CLOSE_SALES_FROM } from '../../supabase/functions/account-sync/logic'
 import { Button, Card, Empty, Msg, Row } from './ui'
 
 interface Tx { id: string; gmail_id: string; ref_no: string | null; acct: string; occurred_at: string; kind: 'out' | 'in'; amount: number; fee: number; payee: string | null; balance_after: number | null; status: 'new' | 'posted' | 'ignored'; ledger_id: string | null }
@@ -40,11 +40,21 @@ export function BankMailTab({ onDone }: { onDone: () => void }) {
       sb.from('app_settings').select('value').eq('key', 'money_accounts').maybeSingle(),
       sb.from('bank_txns').select('*').gte('occurred_at', since).order('occurred_at', { ascending: false }).limit(300),
       sb.from('ledger').select('id,entry_date,amount,vendor,category,channel,paid_on').eq('direction', 'expense').gte('entry_date', ymd(new Date(Date.now() - 90 * 86400000))).limit(2000),
-      sb.from('pos_bills').select('sold_at,received,pay_kind,split').gte('sold_at', since).limit(5000),
+      sb.from('pos_bills').select('sold_at,received,pay_kind,split,business_date').gte('sold_at', since).lt('business_date', CLOSE_SALES_FROM).limit(5000),
     ])
+    // ตั้งแต่ CLOSE_SALES_FROM ยอดโอนมาจากใบปิดกะ (หลังแก้ช่องทางที่กดผิด) แทน POS
+    const [{ data: cl }, { data: fx }] = await Promise.all([
+      sb.from('shift_closes').select('id, closed_at, pay_qr').gte('closed_at', since).not('pay_qr', 'is', null),
+      sb.from('payment_fixes').select('shift_close_id, amount, recorded_as, actual').gte('created_at', since),
+    ])
+    const fixes = (fx ?? []) as { shift_close_id: string | null; amount: number; recorded_as: string; actual: string }[]
+    const fromCloses = ((cl ?? []) as { id: string; closed_at: string; pay_qr: number }[]).map((c) => ({
+      sold_at: c.closed_at, pay_kind: 'transfer', split: null,
+      received: Number(c.pay_qr) + fixes.filter((f) => f.shift_close_id === c.id).reduce((n, f) => n + (f.actual === 'qr' ? Number(f.amount) : 0) - (f.recorded_as === 'qr' ? Number(f.amount) : 0), 0),
+    }))
     setClientId((s1.data as { value?: { client_id?: string } } | null)?.value?.client_id ?? '')
     setAccounts(((s2.data as { value?: string[] } | null)?.value ?? []).filter(Boolean))
-    setTxs((tx.data ?? []) as Tx[]); setLed((lg.data ?? []) as Led[]); setPos((pb.data ?? []) as typeof pos)
+    setTxs((tx.data ?? []) as Tx[]); setLed((lg.data ?? []) as Led[]); setPos([...((pb.data ?? []) as typeof pos), ...fromCloses])
   }, [])
   useEffect(() => { load() }, [load])
 

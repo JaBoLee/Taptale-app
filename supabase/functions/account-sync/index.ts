@@ -5,8 +5,8 @@
 // secrets: GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN (scope drive.file)
 import { createClient, type SupabaseClient } from 'jsr:@supabase/supabase-js@2'
 import {
-  CAT_TH, CH_TH, ENTITY_TH, POS_BILL_HEAD, POS_ITEM_HEAD, billParts, dailyRows, entityFor, fixCandidates, fixSplit, num, parseBills, parseItems, posKey, r2,
-  type Entity, type PayFix, type PosBill, type PosItem, type Rule,
+  CAT_TH, CH_TH, ENTITY_TH, POS_BILL_HEAD, POS_ITEM_HEAD, billParts, CLOSE_SALES_FROM, closeDayRows, dailyRows, entityFor, fixCandidates, fixSplit, num, parseBills, parseItems, posKey, r2,
+  type CloseFix, type CloseRow, type Entity, type PayFix, type PosBill, type PosItem, type Rule,
 } from './logic.ts'
 
 const cors = {
@@ -148,7 +148,7 @@ async function pull(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
 
 /** บิลที่กดวิธีชำระผิด: จับคู่เองเมื่อพนักงานใส่เลขบิลและเจอบิลเดียว · ที่เหลือรอเจ้าของเลือกในแอป */
 async function applyFixes(sb: SupabaseClient) {
-  const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual').is('applied_at', null).not('bill_no', 'is', null)
+  const { data: fx } = await sb.from('payment_fixes').select('id, work_date, bill_no, amount, recorded_as, actual').is('applied_at', null).not('bill_no', 'is', null).lt('work_date', CLOSE_SALES_FROM)
   const fixes = (fx as PayFix[] | null) ?? []
   if (!fixes.length) return 0
   const dates = fixes.map((f) => f.work_date).sort()
@@ -176,7 +176,7 @@ interface Led {
 }
 
 async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: number, tolerance: number) {
-  const [ledAll, receipts, profiles, lines, rulesRaw, bills, items, map, closes] = await Promise.all([
+  const [ledAll, receipts, profiles, lines, rulesRaw, billsAll, itemsAll, map, closes, cfix] = await Promise.all([
     allRows<Led>(sb, 'ledger'),
     allRows<{ id: string; status: string; drive_url: string | null }>(sb, 'receipts', 'id, status, drive_url'),
     allRows<{ id: string; display_name: string | null; username: string }>(sb, 'profiles', 'id, display_name, username', 'id'),
@@ -185,8 +185,11 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
     allRows<PosBill & { split: Record<string, number> | null }>(sb, 'pos_bills', '*', 'sold_at'),
     allRows<PosItem>(sb, 'pos_items', '*', 'sold_at'),
     allRows<{ pos_key: string; category: string }>(sb, 'pos_menu_map', 'pos_key, category', 'pos_key'),
-    allRows<{ closed_at: string; bill_total: number | null }>(sb, 'shift_closes', 'closed_at, bill_total', 'closed_at'),
+    allRows<CloseRow>(sb, 'shift_closes', 'id, closed_at, bill_count, bill_total, pay_qr, pay_cash, pay_card', 'closed_at'),
+    allRows<CloseFix>(sb, 'payment_fixes', 'shift_close_id, amount, recorded_as, actual', 'created_at'),
   ])
+  // ตั้งแต่ CLOSE_SALES_FROM ยอดขายมาจากใบปิดกะ · POS ก่อนหน้าเป็นประวัติ
+  const bills = billsAll.filter((b) => b.business_date < CLOSE_SALES_FROM), items = itemsAll.filter((i) => i.business_date < CLOSE_SALES_FROM)
   const rcp = new Map(receipts.map((r) => [r.id, r]))
   const who = (id: string | null) => { const p = profiles.find((x) => x.id === id); return p ? p.display_name || p.username : '' }
   // ยืนยันแล้ว = ไม่ได้ผูกกับใบเสร็จที่ยังรอตรวจ · ยอดขายมาจาก POS (ไม่ใช้รายการ source pos เดิม)
@@ -222,7 +225,7 @@ async function push(token: string, sheetId: string, sb: SupabaseClient, cutoff: 
     const d = new Date(new Date(c.closed_at).getTime() + 7 * 3600e3 - cutoff * 3600e3).toISOString().slice(0, 10)
     shiftBy.set(d, (shiftBy.get(d) ?? 0) + Number(c.bill_total))
   }
-  const days = dailyRows(bills, items, rulesRaw, (n) => cat.get(posKey(n)) ?? 'other', shiftBy)
+  const days = [...dailyRows(bills, items, rulesRaw, (n) => cat.get(posKey(n)) ?? 'other', shiftBy), ...closeDayRows(closes, cfix, rulesRaw, cutoff)]
   const dailyTab: unknown[][] = [['วันทำการ', 'บิล', 'ยอดขายรวม', 'ส่วนลด', 'ยอดรับจริง', 'โอน/QR', 'เงินสด', 'บัตร', 'จ่ายผสม (รอแบ่ง)', 'อื่น ๆ', 'ในนามห้าง', 'ในนามอิ้ว',
     'เบียร์', 'อาหาร', 'เครื่องดื่ม', 'อื่น ๆ (เมนู)', 'ยอดใบปิดกะ', 'ต่าง', 'เกินค่าคลาดเคลื่อน']]
   for (const d of days) dailyTab.push([d.date, d.bills, d.gross, d.discount, d.received, d.transfer, d.cash, d.card, d.mixed, d.other, d.hp, d.iew,

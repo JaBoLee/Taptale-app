@@ -176,3 +176,37 @@ export function fixSplit(f: PayFix, b: { received: number }): Record<string, num
   const rest = r2(Number(b.received) - Number(f.amount))
   return rest > 0.004 ? { [rec]: rest, [act]: r2(Number(f.amount)) } : { [act]: r2(Number(b.received)) }
 }
+
+/** ตั้งแต่วันนี้ ยอดขายมาจากใบปิดกะ (พนักงานกรอกตามใบ Handover) แทนข้อมูล POS · ก่อนวันนี้ใช้ POS เดิม ไม่แตะ */
+export const CLOSE_SALES_FROM = '2026-12-13'
+export interface CloseRow { id: string; closed_at: string; bill_count: number | null; bill_total: number | null; pay_qr: number | null; pay_cash: number | null; pay_card: number | null }
+export interface CloseFix { shift_close_id: string | null; amount: number; recorded_as: string; actual: string }
+const CH_OF: Record<string, 'transfer' | 'cash' | 'card'> = { qr: 'transfer', cash: 'cash', card: 'card' }
+export const bizDay = (closedAt: string, cutoff: number) => new Date(new Date(closedAt).getTime() + 7 * 3600e3 - cutoff * 3600e3).toISOString().slice(0, 10)
+
+/** ยอดขายรายวันจากใบปิดกะ (หลังแก้ช่องทางที่กดผิด) · ใบที่ไม่มียอดแยกช่องทาง = ไม่นับ */
+export function closeDayRows(closes: CloseRow[], fixes: CloseFix[], rules: Rule[], cutoff: number): DayRow[] {
+  const days = new Map<string, DayRow>()
+  for (const c of closes) {
+    if (c.pay_qr == null && c.pay_cash == null && c.pay_card == null) continue
+    const d = bizDay(c.closed_at, cutoff)
+    if (d < CLOSE_SALES_FROM) continue
+    let x = days.get(d)
+    if (!x) days.set(d, x = { date: d, bills: 0, gross: 0, discount: 0, received: 0, transfer: 0, cash: 0, card: 0, mixed: 0, other: 0, hp: 0, iew: 0, unsplit: 0,
+      beer: 0, food: 0, drink: 0, other_cat: 0, shift_total: null, diff: null })
+    const ch = { transfer: num(c.pay_qr), cash: num(c.pay_cash), card: num(c.pay_card) }
+    for (const f of fixes.filter((f) => f.shift_close_id === c.id)) {
+      if (CH_OF[f.recorded_as]) ch[CH_OF[f.recorded_as]] -= num(f.amount)
+      if (CH_OF[f.actual]) ch[CH_OF[f.actual]] += num(f.amount)
+    }
+    x.bills += num(c.bill_count)
+    for (const k of ['transfer', 'cash', 'card'] as const) { x[k] += ch[k]; x.received += ch[k]; x[entityFor(rules, k, d)] += ch[k] }
+    x.gross = x.received
+    x.shift_total = (x.shift_total ?? 0) + num(c.bill_total)
+  }
+  for (const x of days.values()) {
+    x.diff = x.shift_total == null ? null : r2(x.received - x.shift_total)
+    for (const k of Object.keys(x) as (keyof DayRow)[]) if (typeof x[k] === 'number') (x as unknown as Record<string, number>)[k] = r2(x[k] as number)
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
+}
