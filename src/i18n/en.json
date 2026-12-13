@@ -151,7 +151,8 @@
     "no_gps": "Could not get your location. Allow location access and try again",
     "failed": "Clocking failed. Try again",
     "done_in": "Clocked in",
-    "done_out": "Clocked out"
+    "done_out": "Clocked out",
+    "late_in": "Your shift started at {{time}} — clock in"
   },
   "cat": {
     "food": "Ingredients",
@@ -359,7 +360,11 @@
     "undo_denied": "Can’t undo yet — ask an owner",
     "edit_short": "Edit details",
     "tap_taken": "Tap {{n}} already has {{name}} · move that keg first, or leave the tap number blank for now",
-    "glasses_auto": "Blank = worked out from keg and glass size (~{{n}} glasses)"
+    "glasses_auto": "Blank = worked out from keg and glass size (~{{n}} glasses)",
+    "low_title": "Kegs probably almost empty — check",
+    "low_pct": "{{n}}% sold",
+    "low_tap": "Tap {{n}}",
+    "low_hint": "If empty, press “Keg empty” and tap a new one"
   },
   "empty": {
     "title": "Empty kegs",
@@ -707,7 +712,10 @@
     "ask_default": "Unknown purpose",
     "b_wages": "Salary",
     "wages_who": "Paid to",
-    "wages_desc": "Salary {{m}}"
+    "wages_desc": "Salary {{m}}",
+    "money": "Money (balances + cash)",
+    "due_on": "Due {{d}}",
+    "amount_paid": "Amount actually paid"
   },
   "pay": {
     "title": "Payroll",
@@ -725,7 +733,13 @@
     "salary_line": "Salary ({{n}} shifts worked)",
     "ot_hours": "OT {{h}} h × {{rate}}",
     "leave_all": "Sick {{sick}} · Personal {{personal}} · Holiday {{holiday}} · Annual {{annual}}",
-    "unpaid": "Unpaid leave {{n}} days (salary ÷ 30)"
+    "unpaid": "Unpaid leave {{n}} days (salary ÷ 30)",
+    "no_salary": "No monthly salary set — set it in Users ›",
+    "booked": "Booked {{n}}",
+    "book": "Book {{n}}",
+    "booked_all": "Fully booked",
+    "booked_ok": "Booked {{name}} {{n}} — choose payment in Accounting",
+    "book_hint": "Press “Book” when paying; amounts already booked (e.g. advances) are deducted"
   },
   "set": {
     "title": "Shop settings",
@@ -1219,6 +1233,47 @@
     "k_auto_stock_hint": "Done when stock was counted today (by anyone)",
     "k_auto_leave_hint": "Done when no leave requests are waiting",
     "k_auto_schedule_hint": "Done when next week's schedule is entered and published",
-    "k_auto_receipts_hint": "Done when no receipt has waited over 2 days"
+    "k_auto_receipts_hint": "Done when no receipt has waited over 2 days",
+    "count": "{{n}} pending",
+    "no_owner": "No one assigned",
+    "k_auto_users": "Auto: new accounts waiting",
+    "k_auto_users_hint": "Done when no account is waiting",
+    "k_auto_unpaid": "Auto: expenses waiting for payment method",
+    "k_auto_unpaid_hint": "Excludes beer still on credit · includes auto bills and salaries",
+    "k_auto_owed": "Auto: shop owes partners",
+    "k_auto_owed_hint": "Done when partners are repaid",
+    "k_auto_keg_cost": "Auto: new kegs need price",
+    "k_auto_keg_cost_hint": "Staff received the keg; owner enters price/volume",
+    "k_auto_keg_due": "Auto: beer bills near due",
+    "k_auto_keg_due_hint": "Due by the credit days in Settings (within 3 days)",
+    "k_auto_pos": "Auto: POS mismatches",
+    "k_auto_pos_hint": "Last 7 days",
+    "k_auto_dupes": "Auto: possible duplicate expenses",
+    "k_auto_dupes_hint": "Same amount within 3 days (last 60 days)",
+    "k_auto_clock": "Auto: staff forgot to clock out",
+    "k_auto_clock_hint": "Clocked in over 12 hours with no clock-out",
+    "k_auto_month_report": "Auto: last month accountant file",
+    "k_auto_month_report_hint": "Days 1–7 until last month file is downloaded"
+  },
+  "dup": {
+    "guard_title": "{{n}} expense(s) with the same amount already exist",
+    "guard_hint": "If it is the same purchase, cancel and use the existing entry",
+    "cancel": "Cancel (duplicate)",
+    "save_anyway": "Different — save",
+    "card_title": "Possible duplicate expenses ({{n}} pairs)",
+    "card_hint": "Same amount within 3 days · delete the wrong one, or mark as different",
+    "not_dup": "Different",
+    "delete": "Delete this",
+    "delete_sure": "Confirm delete",
+    "deleted": "Duplicate deleted",
+    "delete_failed": "Could not delete (linked to other data)"
+  },
+  "credit": {
+    "title": "Beer credit terms",
+    "hint": "Counted from the receive date; shown in owner duties 3 days before due",
+    "default": "Default (days)",
+    "brand": "Brand",
+    "days": "Days",
+    "add": "Add brand"
   }
 }

@@ -29,7 +29,7 @@ export default function DutyList({ rows, date, onChange, allowCant = false, name
 
   return (
     <div className="flex flex-col gap-2">
-      {rows.map(({ duty: d, state, by, late }) => {
+      {rows.map(({ duty: d, state, by, late, count }) => {
         const done = state !== 'todo'
         const link = dutyLink[d.check_kind]
         return (
@@ -39,7 +39,9 @@ export default function DutyList({ rows, date, onChange, allowCant = false, name
               <span className="flex min-w-0 flex-1 flex-col gap-1">
                 <span className={`text-sm font-semibold ${done ? 'text-tealink' : 'text-ink'}`}>{dutyTitle(d)}</span>
                 <span className="flex flex-wrap gap-1.5">
+                  {!!count && !done && <Pill tone="warn">{t('duty.count', { n: count })}</Pill>}
                   {d.required && !done && <Pill tone="bad">{t('duty.required')}</Pill>}
+                  {d.for_role === 'owner' && !d.owner_id && !done && <Pill>{t('duty.no_owner')}</Pill>}
                   {state === 'na' && <Pill>{t('duty.na_done')}</Pill>}
                   {state === 'cant' && <Pill tone="warn">{t('duty.cant_done')}</Pill>}
                   {late && <Pill tone="warn">{t('duty.late', { time: d.due_time?.slice(0, 5) })}</Pill>}

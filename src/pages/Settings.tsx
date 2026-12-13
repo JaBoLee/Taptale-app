@@ -5,6 +5,7 @@ import { Button, Card, Field, Loading, Msg, Page, Row, inputCls } from '../compo
 import { backupNow } from '../lib/gsync'
 import HolidayManager from '../components/HolidayManager'
 import AccountSettings from '../components/AccountSettings'
+import KegCreditSettings from '../components/KegCreditSettings'
 
 const num = (v: string) => (v.trim() === '' ? 0 : Number(v))
 
@@ -118,6 +119,7 @@ export default function Settings() {
         }}>{gBusy ? t('gs.working') : t('gs.now')}</Button>
       </Card>
       <AccountSettings />
+      <KegCreditSettings />
       <HolidayManager />
     </Page>
   )

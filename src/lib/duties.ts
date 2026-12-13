@@ -1,9 +1,17 @@
 import i18n from 'i18next'
 import { sb, ymd, addDays, mondayOf } from './db'
+import { ownerTodoCounts, type TodoKey } from './ownerTodo'
 
 export type CheckKind = 'tick' | 'photo' | 'auto_close' | 'auto_keg' | 'auto_keg_swap' | 'auto_stock' | 'auto_leave' | 'auto_schedule' | 'auto_receipts'
+  | 'auto_users' | 'auto_unpaid' | 'auto_owed' | 'auto_keg_cost' | 'auto_keg_due' | 'auto_pos' | 'auto_dupes' | 'auto_clock' | 'auto_month_report'
 export const STAFF_KINDS: CheckKind[] = ['tick', 'photo', 'auto_close', 'auto_keg', 'auto_keg_swap', 'auto_stock']
-export const OWNER_KINDS: CheckKind[] = ['tick', 'photo', 'auto_leave', 'auto_schedule', 'auto_receipts']
+export const OWNER_KINDS: CheckKind[] = ['tick', 'photo', 'auto_leave', 'auto_schedule', 'auto_receipts', 'auto_users', 'auto_unpaid', 'auto_owed',
+  'auto_keg_cost', 'auto_keg_due', 'auto_pos', 'auto_dupes', 'auto_clock', 'auto_month_report']
+/** หน้าที่เจ้าของแบบระบบเช็ค → เรื่องที่นับงานค้าง */
+const TODO_OF: Partial<Record<CheckKind, TodoKey>> = {
+  auto_leave: 'leaves', auto_receipts: 'receipts', auto_users: 'users', auto_unpaid: 'unpaid', auto_owed: 'owed', auto_keg_cost: 'keg_cost',
+  auto_keg_due: 'keg_due', auto_pos: 'pos', auto_dupes: 'dupes', auto_clock: 'clock', auto_month_report: 'month_report',
+}
 export const isAuto = (k: CheckKind) => k.startsWith('auto_')
 
 export interface Duty {
@@ -14,7 +22,7 @@ export interface Duty {
 }
 export interface DutyLog { id: string; duty_id: string; work_date: string; status: 'done' | 'na' | 'cant'; reason: string | null; photo_path: string | null; profile_id: string; created_at: string }
 export type DutyState = 'done' | 'na' | 'cant' | 'todo'
-export interface DutyRow { duty: Duty; state: DutyState; by?: string | null; late: boolean }
+export interface DutyRow { duty: Duty; state: DutyState; by?: string | null; late: boolean; count?: number }
 
 export const dutyTitle = (d: Pick<Duty, 'title_th' | 'title_en' | 'title_my'>) => {
   const l = i18n.language
@@ -42,8 +50,13 @@ export async function loadDuties(role: 'staff' | 'owner'): Promise<Duty[]> {
 }
 
 /** ตรวจหน้าที่ที่ระบบเช็คเองได้ · since = เวลาลงเวลาเข้า (พนักงาน) หรือเริ่มวันทำงาน */
-async function autoChecks(kinds: Set<CheckKind>, since: string, me: string, date: string): Promise<Partial<Record<CheckKind, boolean>>> {
+async function autoChecks(kinds: Set<CheckKind>, since: string, me: string, date: string, counts: Partial<Record<CheckKind, number>> = {}): Promise<Partial<Record<CheckKind, boolean>>> {
   const out: Partial<Record<CheckKind, boolean>> = {}
+  // หน้าที่เจ้าของที่นับงานค้าง (ยกเว้นตรวจใบเสร็จที่ใช้เกณฑ์ค้างเกิน 2 วัน)
+  const todo = new Set([...kinds].map((k) => (k !== 'auto_receipts' && k !== 'auto_leave' ? TODO_OF[k] : undefined)).filter(Boolean) as TodoKey[])
+  const todoJob = todo.size ? ownerTodoCounts(todo).then((c) => {
+    for (const [k, v] of Object.entries(TODO_OF)) if (v && c[v] != null && kinds.has(k as CheckKind)) { counts[k as CheckKind] = c[v]!; if (k !== 'auto_receipts' && k !== 'auto_leave') out[k as CheckKind] = c[v] === 0 }
+  }) : null
   const dayStart = new Date(`${date}T06:00:00+07:00`).toISOString()
   const jobs: Promise<void>[] = []
   if (kinds.has('auto_close')) jobs.push((async () => {
@@ -74,7 +87,7 @@ async function autoChecks(kinds: Set<CheckKind>, since: string, me: string, date
   })())
   if (kinds.has('auto_leave')) jobs.push((async () => {
     const { count } = await sb.from('leave_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending')
-    out.auto_leave = (count ?? 0) === 0
+    out.auto_leave = (count ?? 0) === 0; counts.auto_leave = count ?? 0
   })())
   if (kinds.has('auto_schedule')) jobs.push((async () => {
     const from = addDays(mondayOf(ymd()), 7)
@@ -84,8 +97,9 @@ async function autoChecks(kinds: Set<CheckKind>, since: string, me: string, date
   })())
   if (kinds.has('auto_receipts')) jobs.push((async () => {
     const { count } = await sb.from('receipts').select('id', { count: 'exact', head: true }).eq('status', 'pending').lt('created_at', new Date(Date.now() - 2 * 86400e3).toISOString())
-    out.auto_receipts = (count ?? 0) === 0
+    out.auto_receipts = (count ?? 0) === 0; counts.auto_receipts = count ?? 0
   })())
+  if (todoJob) jobs.push(todoJob)
   await Promise.all(jobs)
   return out
 }
@@ -93,9 +107,10 @@ async function autoChecks(kinds: Set<CheckKind>, since: string, me: string, date
 /** สถานะหน้าที่ของวันนี้ · หน้าที่ที่ผู้ใช้ติ๊ก/ถ่ายรูป นับจากบันทึกของวันทำงานนั้น (ใครทำก็ได้) */
 export async function evaluate(duties: Duty[], opts: { since: string; me: string; date: string }): Promise<DutyRow[]> {
   const ids = duties.map((d) => d.id)
+  const counts: Partial<Record<CheckKind, number>> = {}
   const [logsRes, auto] = await Promise.all([
     ids.length ? sb.from('duty_logs').select('*').in('duty_id', ids).eq('work_date', opts.date).order('created_at', { ascending: false }) : Promise.resolve({ data: [] }),
-    autoChecks(new Set(duties.map((d) => d.check_kind).filter(isAuto)), opts.since, opts.me, opts.date),
+    autoChecks(new Set(duties.map((d) => d.check_kind).filter(isAuto)), opts.since, opts.me, opts.date, counts),
   ])
   const logs = (logsRes.data as DutyLog[]) ?? []
   return duties.map((duty) => {
@@ -104,7 +119,7 @@ export async function evaluate(duties: Duty[], opts: { since: string; me: string
     let state: DutyState = 'todo'
     if (isAuto(duty.check_kind) && auto[duty.check_kind]) state = 'done'
     else if (log) state = log.status
-    return { duty, state, by: log?.profile_id ?? null, late: state === 'todo' && isLate(duty, opts.date) }
+    return { duty, state, by: log?.profile_id ?? null, late: state === 'todo' && isLate(duty, opts.date), count: state === 'todo' ? counts[duty.check_kind] : undefined }
   })
 }
 
@@ -115,7 +130,9 @@ export async function logDuty(duty_id: string, date: string, status: 'done' | 'n
 /** หน้าที่ข้อนี้พาไปหน้าไหน */
 export const dutyLink: Partial<Record<CheckKind, string>> = {
   auto_close: '/shift-close', auto_keg: '/kegs', auto_keg_swap: '/kegs', auto_stock: '/stock',
-  auto_leave: '/team', auto_schedule: '/team', auto_receipts: '/accounting',
+  auto_leave: '/team', auto_schedule: '/team', auto_receipts: '/accounting', auto_users: '/users', auto_unpaid: '/accounting',
+  auto_owed: '/accounting', auto_keg_cost: '/kegs', auto_keg_due: '/accounting?due=1', auto_pos: '/accounting?tab=pos',
+  auto_dupes: '/accounting?dupes=1', auto_month_report: '/accounting?export=prev',
 }
 
 /** การลงเวลาเข้าที่ยังไม่ออก + กะที่ทำ */

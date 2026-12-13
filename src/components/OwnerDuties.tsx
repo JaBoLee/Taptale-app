@@ -12,9 +12,10 @@ export default function OwnerDuties({ me }: { me: string }) {
   const date = bizDate()
 
   const load = useCallback(async () => {
-    const today = (await loadDuties('owner')).filter((d) => d.owner_id && onDay(d, date))
-    const mine = today.filter((d) => d.owner_id === me)
-    const autos = today.filter((d) => isAuto(d.check_kind))
+    const today = (await loadDuties('owner')).filter((d) => onDay(d, date))
+    // ของตัวเอง + ข้อที่ยังไม่มีคนรับผิดชอบ (ให้ทุกคนเห็นจนกว่าจะตั้งคน)
+    const mine = today.filter((d) => d.owner_id === me || !d.owner_id)
+    const autos = today.filter((d) => d.owner_id && isAuto(d.check_kind))
     const since = new Date(`${date}T06:00:00+07:00`).toISOString()
     // หน้าที่ที่ระบบตรวจเองแล้วผ่าน (ของทุกคน) → บันทึกว่าเสร็จวันนี้ ใช้ทำรายงานรายเดือน · วันที่ไม่ผ่านเลยทั้งวัน = ไม่ได้ทำ
     if (autos.length) {
@@ -30,14 +31,15 @@ export default function OwnerDuties({ me }: { me: string }) {
   useEffect(() => { load() }, [load])
 
   if (!rows.length) return null
-  const left = rows.filter((r) => r.state === 'todo').length
+  // แสดงเฉพาะที่ยังค้าง (ไม่รก) · เสร็จแล้วแสดงแค่จำนวน
+  const todo = rows.filter((r) => r.state === 'todo')
   return (
-    <Card>
+    <Card tone={todo.length ? 'warn' : undefined}>
       <Row>
         <span className="text-[15px] font-bold">{t('duty.my_duties')}</span>
-        {left ? <Pill tone="warn">{t('duty.left', { n: left })}</Pill> : <Pill tone="ok">{t('duty.all_done')}</Pill>}
+        {todo.length ? <Pill tone="warn">{t('duty.left', { n: todo.length })}</Pill> : <Pill tone="ok">{t('duty.all_done')}</Pill>}
       </Row>
-      <DutyList rows={rows} date={date} onChange={load} />
+      {todo.length > 0 && <DutyList rows={todo} date={date} onChange={load} />}
     </Card>
   )
 }

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { sb, ymd, fmtMoney, fmtNum, fmtDateTime, shiftWindow, loadSettings, loadShiftTypes, downloadCsv, type Settings, type ShiftType } from '../lib/db'
-import { Button, Card, Empty, Loading, Page, Row } from '../components/ui'
+import { sb, ymd, addDays, fmtMoney, fmtNum, fmtDateTime, shiftWindow, loadSettings, loadShiftTypes, downloadCsv, type Settings, type ShiftType } from '../lib/db'
+import { Link } from 'react-router-dom'
+import { Button, Card, Empty, Loading, Msg, Page, Row } from '../components/ui'
 import type { LeaveType, StaffPay } from '../lib/leave'
 
 interface Prof { id: string; display_name: string; role: string; wage_per_shift: number; active: boolean }
@@ -77,6 +78,10 @@ export default function Payroll() {
   const [lines, setLines] = useState<PayLine[] | null>(null)
   const [raw, setRaw] = useState<{ att: Att[]; profs: Prof[] }>({ att: [], profs: [] })
   const [open, setOpen] = useState<string | null>(null)
+  // เงินเดือนที่ลงบัญชีแล้วของเดือนนี้ (รวมเบิกล่วงหน้า) ต่อชื่อ
+  const [booked, setBooked] = useState<Record<string, number>>({})
+  const [busy, setBusy] = useState<string | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
 
   const load = useCallback(async () => {
     setLines(null)
@@ -91,6 +96,10 @@ export default function Payroll() {
       loadShiftTypes(), loadSettings(),
       sb.from('staff_pay').select('profile_id, monthly_salary, ot_rate, start_date'),
     ])
+    const { data: led } = await sb.from('ledger').select('vendor, amount').eq('direction', 'expense').eq('category', 'wages').gte('entry_date', from).lt('entry_date', addDays(to, 10))
+    const bk: Record<string, number> = {}
+    for (const x of (led as { vendor: string | null; amount: number }[]) ?? []) if (x.vendor) bk[x.vendor] = (bk[x.vendor] ?? 0) + Number(x.amount)
+    setBooked(bk)
     const pay = sp.error ? null : Object.fromEntries(((sp.data as StaffPay[]) ?? []).map((x) => [x.profile_id, x]))
     const P = (profs as Prof[]) ?? []
     const A = (att as Att[]) ?? []
@@ -100,6 +109,17 @@ export default function Payroll() {
   }, [month])
   useEffect(() => { load() }, [load])
 
+  /** ลงเงินเดือนเข้าบัญชี (ยอดที่เหลือหลังหักที่ลงไปแล้ว เช่น เบิกล่วงหน้า) → รายจ่าย "รอเลือกจ่ายจากไหน" */
+  const book = async (l: PayLine, amount: number) => {
+    setBusy(l.p.id); setMsg(null)
+    const [y, m] = month.split('-').map(Number)
+    const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+    const { error } = await sb.from('ledger').insert({ entry_date: last < ymd() ? last : ymd(), direction: 'expense', amount, category: 'wages', vendor: l.p.display_name,
+      description: `เงินเดือน ${month}`, source: 'manual', needs_check: 'เงินเดือน: เลือกจ่ายจากไหน' })
+    setBusy(null)
+    setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('pay.booked_ok', { name: l.p.display_name, n: fmtMoney(amount) }) })
+    if (!error) load()
+  }
   const exportCsv = () => {
     if (!lines) return
     downloadCsv(`taptale-payroll-${month}.csv`, [
@@ -115,8 +135,10 @@ export default function Payroll() {
     <Page title={t('pay.title')} back="/owner" right={<input type="month" aria-label={t('acct.month')} className="h-10 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
       {!lines ? <Loading /> : (
         <>
-          <Row><span className="text-muted">{t('pay.total_all')}</span><b className="text-lg">{fmtMoney(lines.reduce((s, l) => s + l.total, 0))}</b></Row>
+          <Row><span className="text-muted">{t('pay.total_all')}</span><b className="text-lg">{fmtMoney(lines.reduce((s, l) => s + (l.salary != null ? l.total : 0), 0))}</b></Row>
           {lines.length === 0 && <Empty>{t('pay.none')}</Empty>}
+          <span className="text-xs text-muted">{t('pay.book_hint')}</span>
+          <Msg msg={msg} />
           {lines.map((l) => (
             <Card key={l.p.id}>
               <button type="button" className="flex min-h-11 items-center justify-between text-left" aria-expanded={open === l.p.id} onClick={() => setOpen(open === l.p.id ? null : l.p.id)}>
@@ -124,7 +146,18 @@ export default function Payroll() {
               </button>
               {l.salary != null
                 ? <Row className="text-muted"><span>{t('pay.salary_line', { n: l.worked })}</span><span>{fmtMoney(l.base)}</span></Row>
-                : <Row className="text-muted"><span>{t('pay.base', { n: l.worked + l.extra, wage: fmtMoney(l.p.wage_per_shift) })}</span><span>{fmtMoney(l.base)}</span></Row>}
+                : <Link to="/users" className="flex min-h-11 items-center text-sm font-semibold text-bad underline">{t('pay.no_salary')}</Link>}
+              {l.salary != null && (() => {
+                const done = booked[l.p.display_name] ?? 0
+                const rest = Math.round((l.total - done) * 100) / 100
+                return (
+                  <Row>
+                    <span className="text-xs text-muted">{t('pay.booked', { n: fmtMoney(done) })}</span>
+                    {rest > 1 ? <Button small variant="primary" disabled={busy === l.p.id} onClick={() => book(l, rest)}>{t('pay.book', { n: fmtMoney(rest) })}</Button>
+                      : <span className="text-xs font-semibold text-ok">✓ {t('pay.booked_all')}</span>}
+                  </Row>
+                )
+              })()}
               {open === l.p.id && (
                 <>
                   {l.extra > 0 && <Row className="text-muted"><span>{t('pay.extra', { n: l.extra })}</span><span /></Row>}

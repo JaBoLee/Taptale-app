@@ -2,13 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
 import { loadPeriod, summarize } from './Dashboard'
-import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, driveThumb, uploadPhoto, downloadCsv, loadMembers, type Member } from '../lib/db'
+import { sb, ymd, addDays, fmtMoney, fmtDate, fmtDateTime, photoUrl, driveThumb, uploadPhoto, loadMembers, type Member } from '../lib/db'
 import { LineEditor, emptyLine, fromRows, linesTotal, saveLedgerLines, type Line, type LineRow } from '../components/LineEditor'
 import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../components/ui'
 import { PosTab, loadPosMonth } from '../components/PosTab'
 import { entityFor } from '../../supabase/functions/account-sync/logic'
 import { BalanceTab } from '../components/BalanceTab'
 import { BankMailTab } from '../components/BankMailTab'
+import { loadKegCredit, creditDays, prevMonth, type KegCredit } from '../lib/ownerTodo'
+import { DupGuard, DupesCard, findSimilar, type Similar } from '../components/Dupes'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
@@ -206,13 +208,20 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     await sb.from('receipts').update({ ocr: { ...(ai ?? {}), ask: ask.trim() || t('acct.ask_default') } }).eq('id', r.id)
     setBusy(false); onDone()
   }
-  const post = async () => {
+  const [dup, setDup] = useState<Similar[]>([])
+  const post = async (force = false) => {
     if (ai?.match && useMatch) return postMatch()
     if (ticks.size) return postPays()
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
     if (!amount || (needsWho(f.channel) && !f.holder && !fromDrawer)) return
     setBusy(true)
+    // ลงใหม่ (ไม่ได้ผูกรายการเดิม): มีรายจ่ายยอดเท่ากัน ±3 วัน → ถามก่อน
+    if (!linked && !force) {
+      const d = await findSimilar(amount, f.paid_on || f.entry_date)
+      if (d.length) { setDup(d); setBusy(false); return }
+    }
+    setDup([])
     const row = { entry_date: f.entry_date, direction: 'expense', amount, vat: f.vat ? Number(f.vat) : null,
       has_tax_invoice: f.has_tax_invoice, invoice_to_hp: f.inv_hp, category: f.category, vendor: f.vendor || null, doc_no: f.doc_no || null }
     // มีรายการบัญชีเงินสดจากลิ้นชักอยู่แล้ว → แก้รายการเดิม ไม่ลงซ้ำ
@@ -307,9 +316,10 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       <label className="flex min-h-11 items-center gap-2 text-sm">
         <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.has_tax_invoice} onChange={(e) => setF({ ...f, has_tax_invoice: e.target.checked })} />{t('acct.tax_invoice')}
       </label>
+      <DupGuard list={dup} busy={busy} onCancel={() => setDup([])} onConfirm={() => post(true)} />
       <div className="grid grid-cols-2 gap-2">
         <Button disabled={busy} onClick={reject}>{t('acct.reject')}</Button>
-        <Button variant="primary" disabled={busy || !(Number(f.amount) || linesTotal(lines)) || (needsWho(f.channel) && !f.holder && linked?.source !== 'cash_drawer')} onClick={post}>{t('acct.post')}</Button>
+        <Button variant="primary" disabled={busy || !(Number(f.amount) || linesTotal(lines)) || (needsWho(f.channel) && !f.holder && linked?.source !== 'cash_drawer')} onClick={() => post()}>{t('acct.post')}</Button>
       </div>
     </div>
   )
@@ -514,7 +524,11 @@ function ExportPanel({ month, owners, onClose }: { month: string; owners: Member
     const b = mode === 'month' ? month : mode === 'year' ? `${year}-12` : (rf <= rt ? rt : rf)
     const label = mode === 'month' ? month : mode === 'year' ? year : a === b ? a : `${a}_${b}`
     setBusy(true); setErr(false)
-    try { await exportForAccountant(monthRange(a).from, monthRange(b).to, label, ent, owners, t); onClose() } catch { setErr(true) }
+    try {
+      await exportForAccountant(monthRange(a).from, monthRange(b).to, label, ent, owners, t)
+      if (a === b && a === prevMonth()) await sb.from('app_settings').upsert({ key: 'month_report', value: { last: a, at: new Date().toISOString() } }, { onConflict: 'key' })
+      onClose()
+    } catch { setErr(true) }
     setBusy(false)
   }
   return (
@@ -687,13 +701,17 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
 }
 
 /** รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน (ใบส่งของ C.O.D., ถังเบียร์ที่รับเข้า, ลงเองโดยไม่ระบุ) → เลือกแล้วกด ถูกต้อง */
-function UnpaidRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: () => void }) {
+function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; credit: KegCredit | null; onDone: () => void }) {
   const { t } = useTranslation()
-  const [c, setC] = useState<{ channel: Ch; holder: string; paid_on: string }>({ channel: 'transfer', holder: '', paid_on: ymd() })
+  const [c, setC] = useState<{ channel: Ch; holder: string; paid_on: string; amount: string }>({ channel: 'transfer', holder: '', paid_on: ymd(), amount: String(e.amount) })
   const [busy, setBusy] = useState(false)
+  // ค่าเบียร์: ได้เครดิต → แสดงวันครบกำหนด
+  const due = e.source === 'keg' && credit ? addDays(e.entry_date, creditDays(credit, e.vendor)) : null
   const ok = async () => {
+    const amount = Number(c.amount)
+    if (!(amount > 0)) return
     setBusy(true)
-    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null,
+    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null, amount,
       paid_on: c.channel === 'partner' ? null : c.paid_on || null }).eq('id', e.id)
     setBusy(false)
     if (!error) onDone()
@@ -701,11 +719,14 @@ function UnpaidRow({ e, owners, onDone }: { e: Entry; owners: Member[]; onDone: 
   return (
     <div className="flex flex-col gap-2 rounded-2xl bg-field p-3">
       <Row><span className="flex min-w-0 flex-col"><b className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}</b>
-        <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.s_${e.source}`)}{e.invoice_to_hp ? ` · ${t('acct.ent_hp')}` : ''}{e.description && e.vendor ? ` · ${e.description}` : ''}</span></span>
+        <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.s_${e.source}`)}{e.invoice_to_hp ? ` · ${t('acct.ent_hp')}` : ''}{e.description && e.vendor ? ` · ${e.description}` : ''}</span>
+        {due && <span className={`text-xs font-semibold ${due <= ymd() ? 'text-bad' : 'text-muted'}`}>{t('acct.due_on', { d: fmtDate(due) })}</span>}
+        {e.needs_check && <span className="text-xs font-semibold text-amberink">{e.needs_check}</span>}</span>
         <b className="shrink-0">{fmtMoney(e.amount)}</b></Row>
+      <Field label={t('acct.amount_paid')}><input className={inputCls} inputMode="decimal" value={c.amount} onChange={(ev) => setC({ ...c, amount: ev.target.value })} /></Field>
       <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ ...c, channel, holder })} />
       {c.channel !== 'partner' && <PaidOn value={c.paid_on} onChange={(v) => setC({ ...c, paid_on: v })} />}
-      <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder)} onClick={ok}>{t('acct.confirm_ok')}</Button>
+      <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder) || !(Number(c.amount) > 0)} onClick={ok}>{t('acct.confirm_ok')}</Button>
     </div>
   )
 }
@@ -742,7 +763,6 @@ const BILLS = [
   { k: 'water', vendor: 'การประปานครหลวง', cat: 'utilities' },
   { k: 'net', vendor: 'ADVANCED MPAY CO.,LTD. (อินเทอร์เน็ต)', cat: 'utilities' },
   { k: 'rent', vendor: 'นาย นิพนธ์ รัตนพยุงสถาพร (เจ้าของที่)', cat: 'rent' },
-  { k: 'wages', vendor: '', cat: 'wages' }, // เงินเดือน: เลือกพนักงาน → ชื่อผู้รับ
 ] as const
 type Kind = 'bill' | 'partner' | 'other'
 
@@ -757,15 +777,6 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
   const [file, setFile] = useState<File | null>(null)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [staff, setStaff] = useState<Member[]>([])
-  useEffect(() => { loadMembers().then((ms) => setStaff(ms.filter((x) => x.role !== 'owner'))) }, [])
-  const pickStaff = async (name: string) => {
-    const { data } = await sb.from('ledger').select('invoice_to_hp, channel, holder_id').eq('vendor', name).eq('direction', 'expense').order('entry_date', { ascending: false }).limit(1)
-    const last = (data as { invoice_to_hp: boolean | null; channel: Ch | null; holder_id: string | null }[] | null)?.[0]
-    setMf((v) => ({ ...v, vendor: name, description: v.description || t('acct.wages_desc', { m: v.entry_date.slice(0, 7) }), inv_hp: last?.invoice_to_hp ?? v.inv_hp,
-      channel: last?.channel ?? v.channel, holder: last?.holder_id ?? v.holder }))
-  }
-
   const pickKind = (k: Kind) => { setKind(k); setBill(''); setMsg(null); setMf({ ...blank, channel: k === 'partner' ? 'partner' : 'transfer' }) }
   const pickBill = async (k: string) => {
     const b = BILLS.find((x) => x.k === k)!
@@ -773,16 +784,22 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
     // จำค่าจากครั้งก่อนของผู้รับเดียวกัน: ในนามห้าง + จ่ายจากไหน
     const { data } = await sb.from('ledger').select('invoice_to_hp, channel, holder_id, amount').eq('vendor', b.vendor).eq('direction', 'expense').order('entry_date', { ascending: false }).limit(1)
     const last = (data as { invoice_to_hp: boolean | null; channel: Ch | null; holder_id: string | null }[] | null)?.[0]
-    if (!b.vendor) { setMf((v) => ({ ...v, vendor: '', category: b.cat })); return }
     setMf((v) => ({ ...v, vendor: b.vendor, category: b.cat, inv_hp: last?.invoice_to_hp ?? v.inv_hp,
       channel: last?.channel && last.channel !== 'cash' ? last.channel : 'transfer', holder: last?.holder_id ?? '' }))
   }
   useEffect(() => { if (initialBill && BILLS.some((b) => b.k === initialBill)) pickBill(initialBill) }, [initialBill]) // eslint-disable-line react-hooks/exhaustive-deps
   const amount = Number(mf.amount) || linesTotal(mLines)
-  const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || (!!bill && (bill !== 'wages' || !!mf.vendor))) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
-  const save = async () => {
+  const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || !!bill) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
+  const [dup, setDup] = useState<Similar[]>([])
+  const save = async (force = false) => {
     if (!ok) return
     setBusy(true)
+    // กันลงซ้ำ: มีรายจ่ายยอดเท่ากันในช่วง ±3 วันแล้ว → ถามก่อน
+    if (!force && mf.direction === 'expense') {
+      const d = await findSimilar(amount, mf.entry_date)
+      if (d.length) { setDup(d); setBusy(false); return }
+    }
+    setDup([])
     try {
       let receiptId: string | null = null
       if (file) {
@@ -820,14 +837,6 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
                 className={`min-h-11 rounded-xl border-[1.5px] text-[13px] font-semibold ${bill === b.k ? 'border-amber bg-amberbg text-amberink' : 'border-edge bg-white'}`}>{t(`acct.b_${b.k}`)}</button>
             ))}
           </div>
-          {bill === 'wages' && (
-            <Field label={t('acct.wages_who')}>
-              <select className={inputCls} value={mf.vendor} onChange={(e) => pickStaff(e.target.value)}>
-                <option value="">{t('common.choose')}</option>
-                {staff.map((o) => <option key={o.id} value={o.display_name}>{o.display_name}</option>)}
-              </select>
-            </Field>
-          )}
           <span className="text-xs text-muted">{t('acct.bill_hint')}</span>
         </>
       )}
@@ -880,7 +889,8 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
         </div>
       </details>
       <Msg msg={msg} />
-      <Button variant="primary" disabled={busy || !ok} onClick={save}>{t('common.save')}{amount ? ` · ${fmtMoney(amount)}` : ''}</Button>
+      <DupGuard list={dup} busy={busy} onCancel={() => setDup([])} onConfirm={() => save(true)} />
+      <Button variant="primary" disabled={busy || !ok} onClick={() => save()}>{t('common.save')}{amount ? ` · ${fmtMoney(amount)}` : ''}</Button>
     </Card>
   )
 }
@@ -936,7 +946,10 @@ export default function Accounting() {
   const [owed, setOwed] = useState<Entry[]>([])
   const q = new URLSearchParams(window.location.search)
   const [showNew, setShowNew] = useState(q.get('new') === '1')
-  const [tool, setTool] = useState<'' | 'pos' | 'cash' | 'bal' | 'bank'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bal' || x === 'cash' || x === 'bank' ? x : '' })
+  const [tool, setTool] = useState<'' | 'pos' | 'money' | 'bank'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bank' ? x : x === 'bal' || x === 'cash' || x === 'money' ? 'money' : '' })
+  const [credit, setCredit] = useState<KegCredit | null>(null)
+  useEffect(() => { loadKegCredit().then(setCredit) }, [])
+  const exportPrev = q.get('export') === 'prev'
   const [owners, setOwners] = useState<Member[]>([])
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
@@ -989,11 +1002,7 @@ export default function Accounting() {
     return (own.length ? own : lines.filter((l) => (e.cash_movement_id && l.cash_movement_id === e.cash_movement_id) || (e.receipt_id && l.receipt_id === e.receipt_id))).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0))
   }
   const ownerName = (id: string | null | undefined) => owners.find((o) => o.id === id)?.display_name ?? ''
-  const [showExport, setShowExport] = useState(false)
-  const exportCsv = () => downloadCsv(`taptale-ledger-${month}.csv`, [
-    ['date', 'type', 'amount', 'vat', 'tax_invoice', 'category', 'vendor', 'description', 'source', 'channel'],
-    ...entries.map((e) => [e.entry_date, e.direction, e.amount, e.vat, e.has_tax_invoice ? 'yes' : '', e.category, e.vendor, e.description, e.source, e.channel ?? '']),
-  ])
+  const [showExport, setShowExport] = useState(exportPrev)
   const waiting = pending.length + unpaid.length
   const shown = showAll ? entries : entries.slice(0, 30)
 
@@ -1008,11 +1017,13 @@ export default function Accounting() {
       <Button variant="primary" onClick={() => setShowNew(!showNew)} aria-expanded={showNew}>{showNew ? t('acct.new_close') : `+ ${t('acct.new_title')}`}</Button>
       {showNew && <NewEntry owners={owners} onDone={load} initialBill={q.get('bill')} />}
 
+      <DupesCard onDone={load} />
+
       <Card>
         <span className="text-[15px] font-semibold">{t('acct.waiting', { n: waiting })}</span>
         {waiting === 0 && <Empty>{t('acct.no_pending')}</Empty>}
         {pending.map((r) => <ReceiptReview key={r.id + (r.ocr?.ai ? ':ai' : '')} r={r} owners={owners} onDone={load} />)}
-        {unpaid.map((e) => <UnpaidRow key={e.id} e={e} owners={owners} onDone={load} />)}
+        {unpaid.map((e) => <UnpaidRow key={e.id} e={e} owners={owners} credit={credit} onDone={load} />)}
       </Card>
 
       {owed.length > 0 && (
@@ -1047,15 +1058,14 @@ export default function Accounting() {
         <summary className="min-h-9 cursor-pointer text-[15px] font-semibold">{t('acct.tools')}</summary>
         <div className="flex flex-col gap-3 pt-2">
           <Seg label={t('acct.tools')} value={tool || 'none'} onChange={(v) => setTool(v === 'none' ? '' : v)} options={[
-            { value: 'pos', label: t('acct.pos') }, { value: 'cash', label: t('acct.cash') }, { value: 'bal', label: t('acct.bal') }, { value: 'bank', label: t('bank.tab') }, { value: 'none', label: '–' }]} />
+            { value: 'pos', label: t('acct.pos') }, { value: 'money', label: t('acct.money') }, { value: 'bank', label: t('bank.tab') }, { value: 'none', label: '–' }]} />
           <InboxPanel onDone={load} />
-          <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button><Button small onClick={exportCsv}>CSV</Button></div>
-          {showExport && <ExportPanel month={month} owners={owners} onClose={() => setShowExport(false)} />}
+          <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button></div>
+          {showExport && <ExportPanel month={exportPrev ? prevMonth() : month} owners={owners} onClose={() => setShowExport(false)} />}
         </div>
       </details>
-      {tool === 'cash' && <CashTab month={month} owners={owners} />}
+      {tool === 'money' && <><BalanceTab /><CashTab month={month} owners={owners} /></>}
       {tool === 'pos' && <PosTab month={month} />}
-      {tool === 'bal' && <BalanceTab />}
       {tool === 'bank' && <BankMailTab onDone={load} />}
       <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
     </Page>

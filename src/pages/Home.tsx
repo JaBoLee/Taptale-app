@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { Link, Navigate, useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../lib/auth'
-import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
+import { sb, fmtTime, ymd, pickName, fmtNum, loadShiftTypes, getPosition, shiftWindow, type ShiftType } from '../lib/db'
+import { expectedGlasses, type Keg } from './Kegs'
 import { useStockData, menuAvailable, needList, qtyOf } from '../lib/stock'
 import LangSwitch from '../components/LangSwitch'
 import InstallApp from '../components/InstallApp'
@@ -62,6 +63,13 @@ function ClockCard({ onClocked }: { onClocked: () => void }) {
 
   const last = today[today.length - 1]
   const nextKind: 'in' | 'out' = last?.kind === 'in' ? 'out' : 'in'
+  // มีกะวันนี้ เลยเวลาเริ่ม 15 นาทีแล้วยังไม่ลงเวลาเข้า → เตือน
+  const lateIn = (() => {
+    if (!shift || nextKind !== 'in') return false
+    const w = shiftWindow(ymd(), shift.start_time, shift.end_time)
+    const now = Date.now()
+    return now > w.start.getTime() + 15 * 60e3 && now < w.end.getTime() && !today.some((a) => a.kind === 'in' && Date.parse(a.at) > w.start.getTime() - 2 * 3600e3)
+  })()
 
   const navigate = useNavigate()
   const clock = async () => {
@@ -94,6 +102,7 @@ function ClockCard({ onClocked }: { onClocked: () => void }) {
       <span className="text-[22px] font-bold">
         {last ? (last.kind === 'in' ? t('clock.in_at', { time: fmtTime(last.at) }) : t('clock.out_at', { time: fmtTime(last.at) })) : t('clock.not_yet')}
       </span>
+      {lateIn && <span className="rounded-xl bg-amber px-3.5 py-2 text-sm font-bold text-ink">{t('clock.late_in', { time: shift!.start_time.slice(0, 5) })}</span>}
       <Msg msg={msg} />
       <Button variant="primary" disabled={busy} onClick={clock}>
         {busy ? t('clock.locating') : nextKind === 'in' ? t('clock.clock_in') : t('clock.clock_out')}
@@ -155,6 +164,7 @@ export default function Home() {
       <InstallApp />
       <ClockCard onClocked={() => setDutyKey((k) => k + 1)} />
       <StaffDuties me={profile.id} refreshKey={dutyKey} />
+      <KegLow />
 
       <Link to="/receipt" className="flex min-h-[76px] items-center gap-3.5 rounded-[18px] bg-amberbg p-4 text-ink">
         <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-[14px] bg-amber">
@@ -201,5 +211,31 @@ export default function Home() {
       )}
 
     </main>
+  )
+}
+
+/** ถังบนหัวจ่ายที่น่าจะใกล้หมด (ตัวนับ ≥ 90% ของแก้วที่ควรได้) → ให้ตรวจถัง ลดการลืมกด "เบียร์หมด" */
+function KegLow() {
+  const { t } = useTranslation()
+  const [low, setLow] = useState<{ id: string; name: string; tap: number | null; pct: number }[]>([])
+  useEffect(() => {
+    (async () => {
+      const { data: ks } = await sb.from('kegs').select('*').eq('status', 'on_tap')
+      const kegs = (ks as Keg[]) ?? []
+      if (!kegs.length) return
+      const { data: rd } = await sb.from('keg_readings').select('keg_id, counter, created_at').in('keg_id', kegs.map((k) => k.id)).order('created_at', { ascending: false })
+      const lastBy = new Map<string, number>()
+      for (const r of (rd as { keg_id: string; counter: number }[]) ?? []) if (!lastBy.has(r.keg_id)) lastBy.set(r.keg_id, Number(r.counter))
+      setLow(kegs.map((k) => ({ id: k.id, name: k.beer_name, tap: k.tap_no, pct: expectedGlasses(k) ? (lastBy.get(k.id) ?? 0) / expectedGlasses(k) : 0 }))
+        .filter((x) => x.pct >= 0.9).map((x) => ({ ...x, pct: Math.round(x.pct * 100) })))
+    })()
+  }, [])
+  if (!low.length) return null
+  return (
+    <Link to="/kegs" className="flex flex-col gap-1 rounded-[18px] bg-amberbg px-4 py-3">
+      <span className="text-[15px] font-bold text-amberink">{t('kegs.low_title')} ›</span>
+      {low.map((k) => <span key={k.id} className="text-sm">{k.tap ? `${t('kegs.low_tap', { n: k.tap })} · ` : ''}{k.name} · {t('kegs.low_pct', { n: k.pct })}</span>)}
+      <span className="text-xs text-ink2">{t('kegs.low_hint')}</span>
+    </Link>
   )
 }

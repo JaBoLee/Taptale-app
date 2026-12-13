@@ -128,28 +128,6 @@ export function PosTab({ month }: { month: string }) {
         <Button variant="primary" disabled={busy} onClick={run}>{busy ? t('pos.running') : t('pos.run_now')}</Button>
       </Card>
 
-      {mixed.length > 0 && (
-        <Card>
-          <span className="text-[15px] font-semibold">{t('pos.mixed_title', { n: mixed.length })}</span>
-          <span className="text-xs text-muted">{t('pos.mixed_hint')}</span>
-          {mixed.map((b) => {
-            const v = split[b.receipt_no] ?? { transfer: '', cash: '', card: '' }
-            const set = (k: 'transfer' | 'cash' | 'card', x: string) => setSplit({ ...split, [b.receipt_no]: { ...v, [k]: x } })
-            return (
-              <div key={b.receipt_no} className="flex flex-col gap-2 rounded-xl bg-paper p-2.5">
-                <Row><span className="text-sm">{fmtDateTime(b.sold_at)} · #{b.receipt_no.slice(-6)}</span><b>{fmtMoney(Number(b.received))}</b></Row>
-                <span className="text-xs text-muted">{b.payment} · {b.items}</span>
-                <div className="grid grid-cols-3 gap-2">
-                  <Field label={t('pos.ch_transfer')}><input className={inputCls} inputMode="decimal" value={v.transfer} onChange={(e) => set('transfer', e.target.value)} /></Field>
-                  <Field label={t('pos.ch_cash')}><input className={inputCls} inputMode="decimal" value={v.cash} onChange={(e) => set('cash', e.target.value)} /></Field>
-                  <Field label={t('pos.ch_card')}><input className={inputCls} inputMode="decimal" value={v.card} onChange={(e) => set('card', e.target.value)} /></Field>
-                </div>
-                <Button small onClick={() => saveSplit(b)}>{t('common.save')}</Button>
-              </div>
-            )
-          })}
-        </Card>
-      )}
 
       {fixCard.length > 0 && (
         <Card>

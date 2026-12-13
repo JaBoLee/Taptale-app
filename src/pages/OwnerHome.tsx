@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, addDays, fmtMoney, fmtDateTime, fmtTime, loadSettings, loadMembers, type Member } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
-import { loadPosMonth } from '../components/PosTab'
+import { loadDuties } from '../lib/duties'
 import OwnerDuties from '../components/OwnerDuties'
 import { useAuth } from '../lib/auth'
 
@@ -12,34 +12,19 @@ interface Move { direction: 'in' | 'out'; amount: number; reason: string; create
 interface Issue { cur: Close; prev: Close; diff: number; adj: number; moves: Move[]; missing: string[] }
 interface PayFix { id: string; work_date: string; shift_code: string | null; bill_no: string | null; amount: number; recorded_as: string; actual: string; note: string | null; created_by: string; created_at: string }
 
-/** บิลประจำ: วันครบกำหนด + วิธีหาว่าเดือนนี้ลงแล้วหรือยัง (ชื่อผู้รับ/หมวด) */
-const DUE = [
-  { k: 'rent', day: 5, vendor: null, cat: 'rent' },
-  { k: 'elec', day: 15, vendor: '%ไฟฟ้า%', cat: null },
-  { k: 'water', day: 15, vendor: '%ประปา%', cat: null },
-  { k: 'net', day: 15, vendor: '%ADVANCED MPAY%', cat: null },
-] as const
-
 export default function OwnerHome() {
   const { t } = useTranslation()
   const { profile } = useAuth()
+  // พนักงานที่ยังลงเวลาเข้าอยู่: แสดงเฉพาะเจ้าของที่รับผิดชอบ "พนักงานลืมลงเวลาออก" (ยังไม่ตั้งคน = ทุกคนเห็น)
+  const [showStill, setShowStill] = useState(false)
+  useEffect(() => {
+    if (!profile) return
+    loadDuties('owner').then((ds) => { const c = ds.filter((d) => d.check_kind === 'auto_clock'); setShowStill(!c.length || c.some((d) => !d.owner_id || d.owner_id === profile.id)) })
+  }, [profile])
   const [issues, setIssues] = useState<Issue[]>([])
   const [gAuth, setGAuth] = useState(false)
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
-  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0, kegCost: 0 })
   const [owners, setOwners] = useState<Member[]>([])
-  const [due, setDue] = useState<string[]>([])
-  useEffect(() => {
-    // เตือนจ่ายบิล: ค่าเช่าตั้งแต่วันที่ 5 · น้ำ ไฟ เน็ต ตั้งแต่วันที่ 15 จนกว่าจะลงรายจ่ายของเดือนนี้
-    const d = ymd(), day = Number(d.slice(8, 10)), m0 = d.slice(0, 8) + '01'
-    const list = DUE.filter((b) => day >= b.day)
-    if (!list.length) return
-    Promise.all(list.map((b) => {
-      let q = sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').gte('entry_date', m0)
-      q = b.vendor ? q.ilike('vendor', b.vendor) : q.eq('category', b.cat!)
-      return q.then(({ count }) => (count ? null : b.k))
-    })).then((ks) => setDue(ks.filter(Boolean) as string[]))
-  }, [])
   const [keep, setKeep] = useState<{ open: boolean; amount: string; holder: string; busy: boolean; msg: { ok: boolean; text: string } | null }>({ open: false, amount: '', holder: '', busy: false, msg: null })
   /** เจ้าของนำเงินจากลิ้นชักไปเก็บ = ย้ายเงิน ไม่ใช่รายจ่าย */
   const keepLock = useRef(false)
@@ -90,14 +75,11 @@ export default function OwnerHome() {
   useEffect(() => {
     (async () => {
       const since = addDays(ymd(), -14)
-      const [{ data: closes }, { data: moves }, s, members, { data: att }, r, l, p, fx] = await Promise.all([
+      const [{ data: closes }, { data: moves }, s, members, { data: att }, fx] = await Promise.all([
         sb.from('shift_closes').select('*').gte('work_date', since).order('closed_at'),
         sb.from('cash_movements').select('direction, amount, reason, created_at').gte('created_at', since + 'T00:00:00+07:00'),
         loadSettings(), loadMembers(),
         sb.from('attendance').select('profile_id, kind, at').gte('at', new Date(Date.now() - 16 * 3600e3).toISOString()).order('at'),
-        sb.from('receipts').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-        sb.from('leave_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
-        sb.from('profiles').select('id', { count: 'exact', head: true }).eq('active', false).is('approved_at', null),
         sb.from('payment_fixes').select('*').gte('work_date', since).order('created_at', { ascending: false }).limit(30),
       ])
       // คนที่ลงเวลาออกระหว่างสองใบปิดกะ แต่ไม่ได้ส่งใบปิดกะ → การเทียบข้ามกะของคนนั้นไป
@@ -108,12 +90,6 @@ export default function OwnerHome() {
       const nm: Record<string, string> = {}
       for (const m of members) nm[m.id] = m.display_name
       setOwners(members.filter((m) => m.role === 'owner'))
-      // รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน + ค้างคืนหุ้นส่วน (ถ้ายังไม่รัน 0021 ก็ข้าม)
-      Promise.all([
-        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').is('channel', null).in('source', ['manual', 'receipt']).gte('entry_date', '2026-11-01'),
-        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('channel', 'partner').is('reimbursed_at', null),
-        sb.from('kegs').select('id', { count: 'exact', head: true }).is('cost', null).neq('status', 'cleared').gte('received_at', '2026-12-05T00:00:00+07:00'),
-      ]).then(([a, b, k]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0, kegCost: k.count ?? 0 })))
       setNames(nm)
       sb.from('app_settings').select('value').eq('key', 'receipt_inbox_last').maybeSingle().then(({ data }) => setGAuth(!!(data as { value?: { google_auth?: boolean } } | null)?.value?.google_auth))
       const tol = s.cash_tolerance?.amount ?? 0
@@ -134,26 +110,6 @@ export default function OwnerHome() {
       const last: Record<string, { kind: string; at: string }> = {}
       for (const a of (att as { profile_id: string; kind: string; at: string }[]) ?? []) last[a.profile_id] = a
       setInside(Object.entries(last).filter(([, v]) => v.kind === 'in').map(([id, v]) => ({ name: nm[id] ?? '–', at: v.at })))
-      setCounts((c) => ({ ...c, receipts: r.count ?? 0, leaves: l.count ?? 0, pending: p.count ?? 0 }))
-      // ยอด POS: บิลจ่ายผสมที่ยังไม่แบ่ง + วันที่ไม่ตรงใบปิดกะ (7 วันล่าสุด) — ถ้ายังไม่ได้รัน 0017 ก็ข้ามไป
-      try {
-        const from = addDays(ymd(), -7)
-        const [{ count: mx }, pm] = await Promise.all([
-          sb.from('pos_bills').select('receipt_no', { count: 'exact', head: true }).eq('pay_kind', 'mixed').is('split', null),
-          loadPosMonth(from, addDays(ymd(), 1)),
-        ])
-        const tolP = Number(pm.cfg.tolerance ?? 100)
-        // บิลกดวิธีชำระผิดที่ยังจับคู่ไม่ได้ (เฉพาะวันที่มีข้อมูล POS แล้ว)
-        const { data: of } = await sb.from('payment_fixes').select('work_date').is('applied_at', null).gte('work_date', addDays(ymd(), -60))
-        const fd = [...new Set(((of as { work_date: string }[] | null) ?? []).map((f) => f.work_date))]
-        let fixes = 0
-        if (fd.length) {
-          const { data: pb } = await sb.from('pos_bills').select('business_date').in('business_date', fd.flatMap((d) => [addDays(d, -1), d, addDays(d, 1)]))
-          const have = new Set(((pb as { business_date: string }[] | null) ?? []).map((b) => b.business_date))
-          fixes = ((of as { work_date: string }[]) ?? []).filter((f) => [-1, 0, 1].some((k) => have.has(addDays(f.work_date, k)))).length
-        }
-        setCounts((c) => ({ ...c, fixes, mixed: mx ?? 0, mismatch: pm.days.filter((d) => d.diff != null && Math.abs(d.diff) > tolP).length }))
-      } catch { /* ignore */ }
     })()
   }, [])
 
@@ -206,23 +162,8 @@ export default function OwnerHome() {
         </Card>
       )}
       <Msg msg={keep.msg} />
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0 || counts.kegCost > 0 || due.length > 0) && (
-        <Card tone="warn">
-          <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
-          {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
-          {counts.leaves > 0 && <Link to="/team" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_leaves', { n: counts.leaves })}</span><b>›</b></Link>}
-          {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
-          {due.map((k) => <Link key={k} to={`/accounting?new=1&bill=${k}`} className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_due', { what: t(`acct.b_${k}`) })}</span><b>›</b></Link>)}
-          {counts.unpaid > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_unpaid', { n: counts.unpaid })}</span><b>›</b></Link>}
-          {counts.kegCost > 0 && <Link to="/kegs" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_keg_cost', { n: counts.kegCost })}</span><b>›</b></Link>}
-          {counts.owed > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_owed', { n: counts.owed })}</span><b>›</b></Link>}
-          {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}
-          {counts.fixes > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_fixes')} ({counts.fixes})</span><b>›</b></Link>}
-          {counts.mismatch > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mismatch')} ({counts.mismatch})</span><b>›</b></Link>}
-        </Card>
-      )}
 
-      <StillIn />
+      {showStill && <StillIn />}
       {gAuth && <Card tone="bad"><span className="text-sm font-semibold text-bad">⚠ {t('owner.google_auth')}</span></Card>}
       {issues.length > 0 && (
         <Card tone="bad">
