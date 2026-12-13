@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { useAuth } from '../lib/auth'
-import { sb, uploadPhoto, fmtTime, fmtMoney } from '../lib/db'
+import { sb, uploadPhotos, fmtTime, fmtMoney } from '../lib/db'
+import PhotoPicker from '../components/PhotoPicker'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 import { LineEditor, emptyLine, linesTotal, toRows, validLines, type Line } from '../components/LineEditor'
 
@@ -21,8 +22,7 @@ export default function Receipt() {
   const [pay, setPay] = useState<Pay>(params.get('pay') === 'drawer' ? 'drawer' : 'bill')
   const [dshop, setDshop] = useState<string>('market')
   const [moves, setMoves] = useState<Mv[]>([])
-  const [file, setFile] = useState<File | null>(null)
-  const [preview, setPreview] = useState<string | null>(null)
+  const [files, setFiles] = useState<File[]>([])
   const [sups, setSups] = useState<Sup[]>([])
   const [sup, setSup] = useState<string>('')          // supplier id หรือ 'other'
   const [vendor, setVendor] = useState('')
@@ -48,11 +48,6 @@ export default function Receipt() {
   }, [profile])
   useEffect(() => { load() }, [load])
 
-  const pick = (f: File | null) => {
-    setFile(f)
-    if (preview) URL.revokeObjectURL(preview)
-    setPreview(f ? URL.createObjectURL(f) : null)
-  }
   const supName = sup === 'other' ? vendor.trim() : sups.find((s) => s.id === sup)?.name ?? ''
   const total = Number(amount) || linesTotal(lines)
   const switchPay = (p: Pay) => { setPay(p); setMsg(null); setLines([{ ...emptyLine(), to_stock: p === 'bill' || dshop !== 'delivery' }]) }
@@ -66,9 +61,9 @@ export default function Receipt() {
     setBusy(true)
     try {
       let receiptId: string | null = null
-      if (file) {
-        const path = await uploadPhoto(file, 'receipts')
-        const { data: r, error } = await sb.from('receipts').insert({ photo_path: path, supplier_hint: dName, note: note || null, uploaded_by: profile?.id, kind: 'cash' }).select('id').single()
+      if (files.length) {
+        const paths = await uploadPhotos(files, 'receipts')
+        const { data: r, error } = await sb.from('receipts').insert({ photo_path: paths[0], extra_paths: paths.slice(1), supplier_hint: dName, note: note || null, uploaded_by: profile?.id, kind: 'cash' }).select('id').single()
         if (error) throw error
         receiptId = (r as { id: string }).id
       }
@@ -80,18 +75,18 @@ export default function Receipt() {
         if (le) throw le
       }
       setMsg({ ok: true, text: t('receipt.sent_drawer', { amount: fmtMoney(total) }) })
-      pick(null); setAmount(''); setNote(''); setVendor(''); setLines([{ ...emptyLine(), to_stock: dshop !== 'delivery' }]); load()
+      setFiles([]); setAmount(''); setNote(''); setVendor(''); setLines([{ ...emptyLine(), to_stock: dshop !== 'delivery' }]); load()
     } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
     setBusy(false)
   }
 
   const send = async () => {
-    if (!file) { setMsg({ ok: false, text: t('receipt.need_photo') }); return }
+    if (!files.length) { setMsg({ ok: false, text: t('receipt.need_photo') }); return }
     // ถ่ายรูปอย่างเดียวก็ส่งได้ → AI อ่านร้าน/ยอด/รายการให้ (รอบเช้า) แล้วเจ้าของยืนยัน
     setBusy(true)
     try {
-      const path = await uploadPhoto(file, 'receipts')
-      const { data: r, error } = await sb.from('receipts').insert({ photo_path: path, supplier_hint: supName || null, vendor: supName || null, doc_no: docNo.trim() || null,
+      const paths = await uploadPhotos(files, 'receipts')
+      const { data: r, error } = await sb.from('receipts').insert({ photo_path: paths[0], extra_paths: paths.slice(1), supplier_hint: supName || null, vendor: supName || null, doc_no: docNo.trim() || null,
         amount: total || null, kind: 'goods', supplier_id: sup && sup !== 'other' ? sup : null, note: note || null, uploaded_by: profile?.id }).select('id').single()
       if (error) throw error
       if (validLines(lines).length) {
@@ -99,7 +94,7 @@ export default function Receipt() {
         if (le) throw le
       }
       setMsg({ ok: true, text: t(total ? 'receipt.sent_goods' : 'receipt.sent_ai') })
-      pick(null); setDocNo(''); setAmount(''); setNote(''); setLines([{ ...emptyLine(), to_stock: true }]); load()
+      setFiles([]); setDocNo(''); setAmount(''); setNote(''); setLines([{ ...emptyLine(), to_stock: true }]); load()
     } catch { setMsg({ ok: false, text: t('common.save_failed') }) }
     setBusy(false)
   }
@@ -116,10 +111,8 @@ export default function Receipt() {
       </div>
       <Card>
         <span className="text-xs text-muted">{t(pay === 'bill' ? 'receipt.goods_hint_ai' : 'receipt.drawer_hint')}</span>
-        <label className="flex h-56 cursor-pointer items-center justify-center overflow-hidden rounded-xl bg-ink text-sm text-white">
-          {preview ? <img src={preview} alt={t('receipt.preview')} className="h-full w-full object-contain" /> : t(pay === 'bill' ? 'receipt.tap_to_shoot' : 'receipt.tap_to_shoot_opt')}
-          <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => pick(e.target.files?.[0] ?? null)} />
-        </label>
+        <PhotoPicker big files={files} onChange={setFiles} label={t(pay === 'bill' ? 'receipt.tap_to_shoot' : 'receipt.tap_to_shoot_opt')} />
+        {files.length > 0 && pay === 'bill' && <span className="text-xs text-muted">{t('receipt.multi_hint')}</span>}
         {pay === 'drawer' ? (
           <div className="flex flex-col gap-1 text-xs text-muted">
             {t('receipt.from')}

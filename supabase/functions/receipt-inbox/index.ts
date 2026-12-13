@@ -77,18 +77,24 @@ const moveTo = (token: string, id: string, from: string, to: string) =>
 
 /** รูปใบเสร็จจากแอป (พนักงาน/เจ้าของ) ที่ยังไม่อยู่ใน Drive → "บิลลงบัญชีแล้ว" */
 async function pushAppPhotos(token: string, sb: SupabaseClient, folder: string) {
-  const { data } = await sb.from('receipts').select('id, photo_path').is('drive_url', null).neq('kind', 'inbox').not('photo_path', 'is', null).limit(30)
-  let n = 0
-  for (const r of (data ?? []) as { id: string; photo_path: string }[]) {
-    const { data: blob } = await sb.storage.from('photos').download(r.photo_path)
-    if (!blob) continue
+  const { data } = await sb.from('receipts').select('id, photo_path, extra_paths').is('drive_url', null).neq('kind', 'inbox').not('photo_path', 'is', null).limit(30)
+  const put = async (path: string) => {
+    const { data: blob } = await sb.storage.from('photos').download(path)
+    if (!blob) return null
     const b = 'tt' + crypto.randomUUID()
-    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: r.photo_path.replaceAll('/', '_'), parents: [folder] })}\r\n`,
+    const body = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ name: path.replaceAll('/', '_'), parents: [folder] })}\r\n`,
       `--${b}\r\nContent-Type: ${blob.type || 'image/jpeg'}\r\n\r\n`, blob, `\r\n--${b}--`])
     const res = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink',
       { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': `multipart/related; boundary=${b}` }, body })
-    if (!res.ok) { console.error('upload', await res.text()); continue }
-    const f = await res.json()
+    if (!res.ok) { console.error('upload', await res.text()); return null }
+    return await res.json() as { id: string; webViewLink: string }
+  }
+  let n = 0
+  for (const r of (data ?? []) as { id: string; photo_path: string; extra_paths: string[] | null }[]) {
+    const f = await put(r.photo_path)
+    if (!f) continue
+    // รูปที่เหลือ (ใบเสร็จหลายใบ) สำรองลง Drive โฟลเดอร์เดียวกัน · ในแอปยังเปิดจาก Supabase
+    for (const x of r.extra_paths ?? []) await put(x)
     await sb.from('receipts').update({ drive_url: f.webViewLink, drive_file_id: f.id }).eq('id', r.id)
     n++
   }
@@ -145,7 +151,8 @@ const TOOL = {
 const SYSTEM = `You read photos of purchase documents for a Thai craft-beer bar (Tap&Tale). Read only what is printed; never guess numbers. Use the record tool once.
 Rules: total is the amount actually paid incl. VAT. For Makro/CP Axtra/GO Wholesale receipts copy each line's article code. Thai years: 2569 = 2026, "69" = 2026. If a value is unreadable leave it out and say so in note (Thai).`
 
-async function readImage(b64: string, mime: string, hint: string) {
+type Img = { b64: string; mime: string }
+async function readImage(b64: string, mime: string, hint: string, more: Img[] = []) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': Deno.env.get('ANTHROPIC_API_KEY') ?? '', 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
@@ -154,10 +161,10 @@ async function readImage(b64: string, mime: string, hint: string) {
       system: [{ type: 'text', text: SYSTEM, cache_control: { type: 'ephemeral' } }],
       tools: [TOOL], tool_choice: { type: 'tool', name: 'record' },
       messages: [{ role: 'user', content: [
-        mime === 'application/pdf'
-          ? { type: 'document', source: { type: 'base64', media_type: mime, data: b64 } }
-          : { type: 'image', source: { type: 'base64', media_type: mime, data: b64 } },
-        { type: 'text', text: hint },
+        ...[{ b64, mime }, ...more].map((m) => m.mime === 'application/pdf'
+          ? { type: 'document', source: { type: 'base64', media_type: m.mime, data: m.b64 } }
+          : { type: 'image', source: { type: 'base64', media_type: m.mime, data: m.b64 } }),
+        { type: 'text', text: more.length ? `${hint}\n(มี ${more.length + 1} รูป เป็นใบเสร็จของบิลเดียวกันหรือหลายหน้า — รวมรายการและยอดจากทุกรูปเป็นรายการเดียว)` : hint },
       ] }],
     }),
   })
@@ -273,8 +280,8 @@ function toB64(buf: ArrayBuffer) {
 }
 
 /** อ่านรูป → ข้อมูลบิล + รายการสินค้าที่จับคู่แล้ว (ใช้ทั้งไฟล์จาก Drive และรูปที่พนักงานส่งผ่านแอป) */
-async function analyze(sb: SupabaseClient, buf: ArrayBuffer, mime: string, hint: string) {
-  const { out: o, usage } = await readImage(toB64(buf), mime, hint)
+async function analyze(sb: SupabaseClient, buf: ArrayBuffer, mime: string, hint: string, more: { buf: ArrayBuffer; mime: string }[] = []) {
+  const { out: o, usage } = await readImage(toB64(buf), mime, hint, more.map((m) => ({ b64: toB64(m.buf), mime: m.mime })))
   const warns: string[] = []
   if (o.note) warns.push(o.note)
   if ((o.confidence ?? 1) < 0.7) warns.push('AI ไม่มั่นใจยอด/วันที่ — ตรวจกับรูป')
@@ -307,15 +314,20 @@ const lineRows = (receiptId: string, lines: (AiLine & { item_id?: string | null;
 
 /** รูปที่พนักงานส่งผ่านแอปที่ยังไม่มีรายการสินค้า (ถ่ายรูปอย่างเดียว หรือคีย์แค่ยอด) → AI อ่านแล้วเติมให้ */
 async function readAppPhotos(sb: SupabaseClient, limit: number) {
-  const { data } = await sb.from('receipts').select('id, photo_path, vendor, doc_no, amount').in('kind', ['goods', 'photo']).eq('status', 'pending').is('ocr', null)
+  const { data } = await sb.from('receipts').select('id, photo_path, extra_paths, vendor, doc_no, amount').in('kind', ['goods', 'photo']).eq('status', 'pending').is('ocr', null)
     .not('photo_path', 'is', null).order('created_at').limit(limit)
   let n = 0
-  for (const r of (data ?? []) as { id: string; photo_path: string; vendor: string | null; doc_no: string | null; amount: number | null }[]) {
+  for (const r of (data ?? []) as { id: string; photo_path: string; extra_paths: string[] | null; vendor: string | null; doc_no: string | null; amount: number | null }[]) {
     const { count } = await sb.from('ledger_lines').select('id', { count: 'exact', head: true }).eq('receipt_id', r.id)
     if (count) continue
     const { data: blob } = await sb.storage.from('photos').download(r.photo_path)
     if (!blob) continue
-    const a = await analyze(sb, await blob.arrayBuffer(), blob.type || 'image/jpeg', 'รูปที่พนักงานถ่ายตอนรับของเข้าร้าน')
+    const more: { buf: ArrayBuffer; mime: string }[] = []
+    for (const x of (r.extra_paths ?? []).slice(0, 5)) {
+      const { data: b2 } = await sb.storage.from('photos').download(x)
+      if (b2) more.push({ buf: await b2.arrayBuffer(), mime: b2.type || 'image/jpeg' })
+    }
+    const a = await analyze(sb, await blob.arrayBuffer(), blob.type || 'image/jpeg', 'รูปที่พนักงานถ่ายตอนรับของเข้าร้าน', more)
     // พนักงานคีย์ยอดไว้แล้ว → ใช้ยอดเดิม แต่เตือนถ้า AI อ่านได้ไม่เท่า
     a.ocr.match = null // รูปจากแอป: รายจ่ายของบิลนี้ (ถ้ามี) ผูกกับ receipt_id อยู่แล้ว
     const staff = Number(r.amount) || 0

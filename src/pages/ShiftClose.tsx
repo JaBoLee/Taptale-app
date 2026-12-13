@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '../lib/auth'
-import { sb, ymd, uploadPhoto, fmtMoney, fmtTime, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
+import { sb, ymd, uploadPhotos, fmtMoney, fmtTime, loadShiftTypes, getPosition, type ShiftType } from '../lib/db'
 import { Button, Card, Field, Msg, Page, Pill, Row, inputCls } from '../components/ui'
 import DutyList from '../components/DutyList'
+import PhotoPicker from '../components/PhotoPicker'
 import { currentSession, myShiftDuties, blocking, saveSession, type DutyRow, type Session } from '../lib/duties'
 
 const PAYS = ['cash', 'qr', 'card'] as const
@@ -43,8 +44,8 @@ export default function ShiftClose() {
   const [closedDone, setClosedDone] = useState(false)
   const [tried, setTried] = useState(false)
   const [types, setTypes] = useState<ShiftType[]>([])
-  const [f, setF] = useState({ work_date: ymd(), shift_code: '', bill_count: '', bill_total: '', cash_open: '', cash_close: '' })
-  const [file, setFile] = useState<File | null>(null)
+  const [f, setF] = useState({ work_date: ymd(), shift_code: '', bill_count: '', bill_total: '', pay_qr: '', pay_cash: '', pay_card: '', cash_open: '', cash_close: '' })
+  const [files, setFiles] = useState<File[]>([])
   const [moves, setMoves] = useState<Move[]>([])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -84,7 +85,7 @@ export default function ShiftClose() {
   }, [profile])
   useEffect(() => { load() }, [load])
 
-  const missing = { photo: false, shift: !f.shift_code, bills: f.bill_count === '', total: f.bill_total === '', open: f.cash_open === '', close: f.cash_close === '' }
+  const missing = { photo: false, shift: !f.shift_code, bills: f.bill_count === '', total: f.bill_total === '', qr: f.pay_qr === '', cash: f.pay_cash === '', card: f.pay_card === '', open: f.cash_open === '', close: f.cash_close === '' }
   const bad = (k: keyof typeof missing) => (tried && missing[k] ? ' !border-bad' : '')
   /** ลงเวลาออกหลังปิดกะ (ต้องอยู่ในร้านตาม GPS) */
   const clockOut = async () => {
@@ -111,11 +112,12 @@ export default function ShiftClose() {
     if (onDuty && dutyLeft.length) { setMsg({ ok: false, text: t('duty.need_first') }); return }
     setBusy(true)
     try {
-      const photo = file ? await uploadPhoto(file, 'shift-close') : null
+      const photos = files.length ? await uploadPhotos(files, 'shift-close') : []
       const { data: sc, error } = await sb.from('shift_closes').insert({
         profile_id: profile?.id, work_date: f.work_date, shift_code: f.shift_code || null,
         bill_count: f.bill_count ? Number(f.bill_count) : null, bill_total: f.bill_total ? Number(f.bill_total) : null,
-        cash_open: Number(f.cash_open), cash_close: Number(f.cash_close), photo_path: photo,
+        pay_qr: Number(f.pay_qr), pay_cash: Number(f.pay_cash), pay_card: Number(f.pay_card),
+        cash_open: Number(f.cash_open), cash_close: Number(f.cash_close), photo_path: photos[0] ?? null, photo_paths: photos,
         ...(handover.trim() ? { handover_note: handover.trim() } : {}),
       }).select('id').single()
       if (error) throw error
@@ -127,7 +129,7 @@ export default function ShiftClose() {
         })))
         fixFailed = !!e2
       }
-      setF({ ...f, bill_count: '', bill_total: '', cash_open: '', cash_close: '' }); setFile(null)
+      setF({ ...f, bill_count: '', bill_total: '', pay_qr: '', pay_cash: '', pay_card: '', cash_open: '', cash_close: '' }); setFiles([])
       setFixes([]); setTried(false); setHandover('')
       if (onDuty) {
         setClosedDone(true)
@@ -149,6 +151,15 @@ export default function ShiftClose() {
   const dutyLeft = blocking(duties)
   const reloadDuties = async () => { if (sess && profile) setDuties(await myShiftDuties(profile.id, sess)) }
   const moveNet = moves.reduce((n, x) => n + (x.direction === 'in' ? 1 : -1) * Number(x.amount), 0)
+  // เช็คตัวเลขที่กรอกเอง (เตือนเฉย ๆ ไม่บล็อก): ยอดแยกช่องทางรวม = ยอดบิลรวม · เงินปิด = เงินเปิด + ขายเงินสด ± จ่ายลิ้นชัก ± แก้ช่องทาง
+  const paySum = (Number(f.pay_qr) || 0) + (Number(f.pay_cash) || 0) + (Number(f.pay_card) || 0)
+  const paySumWarn = f.bill_total !== '' && f.pay_qr !== '' && f.pay_cash !== '' && f.pay_card !== '' && Math.abs(paySum - Number(f.bill_total)) > 1
+  const cashExpect = (Number(f.cash_open) || 0) + (Number(f.pay_cash) || 0) + moveNet + effect
+  const cashDiff = (Number(f.cash_close) || 0) - cashExpect
+  const cashWarn = f.cash_open !== '' && f.cash_close !== '' && f.pay_cash !== '' && Math.abs(cashDiff) > 1
+  // ยอดจริงต่อช่องทางหลังแก้ที่กดผิด
+  const real = { qr: Number(f.pay_qr) || 0, cash: Number(f.pay_cash) || 0, card: Number(f.pay_card) || 0 }
+  for (const x of fixes) { real[x.recorded_as === 'qr' ? 'qr' : x.recorded_as === 'cash' ? 'cash' : 'card'] -= x.amount; real[x.actual === 'qr' ? 'qr' : x.actual === 'cash' ? 'cash' : 'card'] += x.amount }
 
   return (
     <Page title={t('close.title')} back="/">
@@ -173,7 +184,7 @@ export default function ShiftClose() {
       {!(closedDone && onDuty) && <Card>
         <span className="text-[15px] font-semibold">{t('close.close_shift')}</span>
         <Field label={t('close.photo')} hint={t('close.photo_hint')}>
-          <input type="file" accept="image/*" className={`text-sm${tried && missing.photo ? ' rounded-lg outline outline-2 outline-bad' : ''}`} onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <PhotoPicker files={files} onChange={setFiles} invalid={tried && missing.photo} />
         </Field>
         <div className="grid grid-cols-2 gap-2.5">
           <Field label={t('common.date')}><input type="date" className={inputCls} value={f.work_date} onChange={(e) => setF({ ...f, work_date: e.target.value })} /></Field>
@@ -184,6 +195,16 @@ export default function ShiftClose() {
           </Field>
           <Field label={`${t('close.bills')} *`}><input className={inputCls + bad('bills')} inputMode="numeric" value={f.bill_count} onChange={(e) => setF({ ...f, bill_count: e.target.value })} /></Field>
           <Field label={`${t('close.bill_total')} *`}><input className={inputCls + bad('total')} inputMode="decimal" value={f.bill_total} onChange={(e) => setF({ ...f, bill_total: e.target.value })} /></Field>
+          <div className="col-span-2 flex flex-col gap-1.5">
+            <span className="text-xs text-muted">{t('close.pay_hint')}</span>
+            <div className="grid grid-cols-3 gap-2">
+              <Field label={`${t('close.pay_qr')} *`}><input className={inputCls + bad('qr')} inputMode="decimal" value={f.pay_qr} onChange={(e) => setF({ ...f, pay_qr: e.target.value })} /></Field>
+              <Field label={`${t('close.pay_cash')} *`}><input className={inputCls + bad('cash')} inputMode="decimal" value={f.pay_cash} onChange={(e) => setF({ ...f, pay_cash: e.target.value })} /></Field>
+              <Field label={`${t('close.pay_card')} *`}><input className={inputCls + bad('card')} inputMode="decimal" value={f.pay_card} onChange={(e) => setF({ ...f, pay_card: e.target.value })} /></Field>
+            </div>
+            {paySumWarn && <span className="text-xs font-semibold text-amberink">{t('close.pay_sum_diff', { sum: fmtMoney(paySum), total: fmtMoney(Number(f.bill_total)) })}</span>}
+            {cashWarn && <span className="text-xs font-semibold text-amberink">{t('close.cash_diff', { exp: fmtMoney(cashExpect), diff: fmtMoney(Math.abs(cashDiff)), dir: t(cashDiff > 0 ? 'close.cash_more' : 'close.cash_less') })}</span>}
+          </div>
           <Field label={`${t('close.cash_open')} *`} hint={t('close.cash_open_hint')}><input className={inputCls + bad('open')} inputMode="decimal" value={f.cash_open} onChange={(e) => setF({ ...f, cash_open: e.target.value })} /></Field>
           <Field label={`${t('close.cash_close')} *`}><input className={inputCls + bad('close')} inputMode="decimal" value={f.cash_close} onChange={(e) => setF({ ...f, cash_close: e.target.value })} /></Field>
         </div>
@@ -221,6 +242,7 @@ export default function ShiftClose() {
               <div className="flex flex-col gap-1 rounded-2xl bg-ink p-3.5 text-white">
                 <Row><span className="text-herosub">{t('fix.effect')}</span><b className="text-amber">{effect > 0 ? '+' : ''}{fmtMoney(effect)}</b></Row>
                 <span className="text-xs text-herosub">{t('fix.effect_hint')}</span>
+                <span className="pt-1 text-xs text-herosub">{t('fix.real_after')}: {t('fix.p_qr')} <b className="text-white">{fmtMoney(real.qr)}</b> · {t('fix.p_cash')} <b className="text-white">{fmtMoney(real.cash)}</b> · {t('fix.p_card')} <b className="text-white">{fmtMoney(real.card)}</b></span>
               </div>
             )}
           </div>

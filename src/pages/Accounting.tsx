@@ -15,7 +15,7 @@ import { DupGuard, DupesCard, findSimilar, type Similar } from '../components/Du
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
   doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null }
-interface Rcpt { id: string; photo_path: string | null; drive_file_id?: string | null; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
+interface Rcpt { id: string; photo_path: string | null; extra_paths?: string[] | null; drive_file_id?: string | null; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null; drive_url?: string | null; ocr?: Ocr | null }
 /** ผลที่ AI อ่านจากบิลในโฟลเดอร์ Drive (Edge Function receipt-inbox) */
 interface Ocr { ai?: boolean; type?: 'receipt' | 'slip' | 'other'; date?: string; vendor?: string; total?: number; vat?: number; category?: string; buyer_is_partnership?: boolean; vendor_key?: string
@@ -147,6 +147,9 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   }, [r.id, r.ocr?.ai])
   const [busy, setBusy] = useState(false)
   useEffect(() => { photoUrl(r.photo_path).then((u) => setUrl(u ?? driveThumb(r.drive_file_id))) }, [r.photo_path, r.drive_file_id])
+  // ใบเสร็จมาหลายใบ/หลายหน้า: รูปที่เหลือแสดงต่อท้ายรูปแรก
+  const [extraUrls, setExtraUrls] = useState<string[]>([])
+  useEffect(() => { Promise.all((r.extra_paths ?? []).map((x) => photoUrl(x))).then((us) => setExtraUrls(us.filter((u): u is string => !!u))) }, [r.extra_paths])
   // ใบเสร็จในนามห้าง: จำค่าจากผู้ขาย (supplier) หรือรายการก่อนหน้าของผู้ขายชื่อเดียวกัน
   useEffect(() => {
     (async () => {
@@ -282,6 +285,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
         </div>
       )}
       {url ? <a href={r.photo_path ? url : r.drive_url ?? url} target="_blank" rel="noreferrer"><img src={url} alt={t('acct.receipt_photo')} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a> : <div className="h-40 rounded-lg bg-paper" />}
+      {extraUrls.map((u, i) => <a key={u} href={u} target="_blank" rel="noreferrer"><img src={u} alt={t('acct.receipt_photo_n', { n: i + 2 })} className="max-h-72 w-full rounded-lg object-contain bg-paper" /></a>)}
       <div className="grid grid-cols-2 gap-2.5">
         <Field label={t('acct.vendor')}><input className={inputCls} value={f.vendor} onChange={(e) => setF({ ...f, vendor: e.target.value })} /></Field>
         <Field label={t('acct.doc_no')}><input className={inputCls} value={f.doc_no} onChange={(e) => setF({ ...f, doc_no: e.target.value })} /></Field>

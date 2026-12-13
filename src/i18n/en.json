@@ -446,7 +446,7 @@
     "title": "Close shift & cash drawer",
     "close_shift": "Close shift",
     "photo": "Shift-close slip photo",
-    "photo_hint": "Kept as evidence · enter the numbers yourself for now (AI reading comes later)",
+    "photo_hint": "Photograph the handover receipt as proof · several receipts or pages? add more photos",
     "bills": "Number of bills",
     "bill_total": "Bill total (THB)",
     "cash_open": "Cash at start",
@@ -492,7 +492,15 @@
     "out_failed": "Shift closed, but clock-out failed: {{why}} · try clock-out again",
     "retry_out": "Clock out again",
     "closed_out": "Shift closed and clocked out ✓",
-    "done_need_out": "Shift closed ✓ — now clock out (be in the shop with GPS on)"
+    "done_need_out": "Shift closed ✓ — now clock out (be in the shop with GPS on)",
+    "pay_hint": "Totals by payment method from the POS handover receipt (enter 0 if none)",
+    "pay_qr": "Transfer/QR",
+    "pay_cash": "Cash",
+    "pay_card": "Card",
+    "pay_sum_diff": "The three methods add up to {{sum}}, not the bill total {{total}} — check the handover receipt",
+    "cash_diff": "Closing cash should be {{exp}} (opening cash + cash sales ± drawer payments ± method fixes); what you entered is {{diff}} {{dir}}",
+    "cash_more": "over",
+    "cash_less": "short"
   },
   "receipt": {
     "title": "Receipt photo",
@@ -532,7 +540,8 @@
     "sent_drawer": "Saved, {{amount}} taken from drawer",
     "drawer_today": "Paid from drawer this shift",
     "sent_ai": "Photo sent · AI will read the shop, total and items, then an owner confirms",
-    "goods_hint_ai": "Just photo the receipt and send — AI reads shop, total and items · you can also key the items yourself (stock updates right away)"
+    "goods_hint_ai": "Just photo the receipt and send — AI reads shop, total and items · you can also key the items yourself (stock updates right away)",
+    "multi_hint": "More than one receipt or page? Add another photo — they are combined into one bill"
   },
   "acct": {
     "title": "Accounts",
@@ -715,7 +724,8 @@
     "wages_desc": "Salary {{m}}",
     "money": "Money (balances + cash)",
     "due_on": "Due {{d}}",
-    "amount_paid": "Amount actually paid"
+    "amount_paid": "Amount actually paid",
+    "receipt_photo_n": "Receipt photo {{n}}"
   },
   "pay": {
     "title": "Payroll",
@@ -863,7 +873,8 @@
     "effect_hint": "Real cash should differ from POS cash by this much · owners see every item",
     "save_failed": "Shift closed, but the payment-method fixes did not save — tell an owner the bill numbers",
     "owner_title": "Wrong payment methods (14 days)",
-    "by": "{{name}} · {{when}}"
+    "by": "{{name}} · {{when}}",
+    "real_after": "Actual after fixes"
   },
   "hol": {
     "title": "Shop public holidays",
@@ -1275,5 +1286,12 @@
     "brand": "Brand",
     "days": "Days",
     "add": "Add brand"
+  },
+  "photo": {
+    "add": "Take / choose photo",
+    "add_more": "Add another photo",
+    "remove": "Remove this photo",
+    "n": "Photo {{n}}",
+    "count": "{{n}} photos"
   }
 }

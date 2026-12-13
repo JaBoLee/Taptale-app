@@ -100,6 +100,13 @@ export async function uploadPhoto(file: File, folder: string): Promise<string> {
   return path
 }
 
+/** อัปโหลดหลายรูปทีละรูป (ไม่ขนานกัน กันมือถือค้าง) */
+export async function uploadPhotos(files: File[], folder: string): Promise<string[]> {
+  const out: string[] = []
+  for (const f of files) out.push(await uploadPhoto(f, folder))
+  return out
+}
+
 /** ภาพย่อจาก Google Drive (แสดงได้เมื่อเบราว์เซอร์ล็อกอิน Google บัญชีที่เห็นไฟล์) */
 export const driveThumb = (id: string | null | undefined) => (id ? `https://drive.google.com/thumbnail?id=${id}&sz=w1600` : null)
 
