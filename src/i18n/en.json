@@ -794,6 +794,7 @@
     "q_expense": "Add expense",
     "q_keg": "Receive keg",
     "q_keep": "Take cash from drawer",
+    "t_keg_cost": "New kegs waiting for price/volume ({{n}})",
     "t_unpaid": "Expenses waiting for how paid ({{n}})",
     "t_owed": "Shop owes partners ({{n}})",
     "t_due": "{{what}} is due (not recorded this month)",

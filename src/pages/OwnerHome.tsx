@@ -26,7 +26,7 @@ export default function OwnerHome() {
   const [issues, setIssues] = useState<Issue[]>([])
   const [gAuth, setGAuth] = useState(false)
   const [inside, setInside] = useState<{ name: string; at: string }[]>([])
-  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0 })
+  const [counts, setCounts] = useState({ receipts: 0, leaves: 0, pending: 0, mixed: 0, mismatch: 0, fixes: 0, unpaid: 0, owed: 0, kegCost: 0 })
   const [owners, setOwners] = useState<Member[]>([])
   const [due, setDue] = useState<string[]>([])
   useEffect(() => {
@@ -110,9 +110,10 @@ export default function OwnerHome() {
       setOwners(members.filter((m) => m.role === 'owner'))
       // รายจ่ายที่ยังไม่ได้เลือกว่าจ่ายจากไหน + ค้างคืนหุ้นส่วน (ถ้ายังไม่รัน 0021 ก็ข้าม)
       Promise.all([
-        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').is('channel', null).in('source', ['keg', 'manual', 'receipt']).gte('entry_date', '2026-11-01'),
+        sb.from('ledger').select('id', { count: 'exact', head: true }).eq('direction', 'expense').is('channel', null).in('source', ['manual', 'receipt']).gte('entry_date', '2026-11-01'),
         sb.from('ledger').select('id', { count: 'exact', head: true }).eq('channel', 'partner').is('reimbursed_at', null),
-      ]).then(([a, b]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0 })))
+        sb.from('kegs').select('id', { count: 'exact', head: true }).is('cost', null).neq('status', 'cleared').gte('received_at', '2026-12-05T00:00:00+07:00'),
+      ]).then(([a, b, k]) => setCounts((c) => ({ ...c, unpaid: a.count ?? 0, owed: b.error ? 0 : b.count ?? 0, kegCost: k.count ?? 0 })))
       setNames(nm)
       sb.from('app_settings').select('value').eq('key', 'receipt_inbox_last').maybeSingle().then(({ data }) => setGAuth(!!(data as { value?: { google_auth?: boolean } } | null)?.value?.google_auth))
       const tol = s.cash_tolerance?.amount ?? 0
@@ -205,7 +206,7 @@ export default function OwnerHome() {
         </Card>
       )}
       <Msg msg={keep.msg} />
-      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0 || due.length > 0) && (
+      {(counts.pending > 0 || counts.leaves > 0 || counts.receipts > 0 || counts.mixed > 0 || counts.mismatch > 0 || counts.fixes > 0 || counts.unpaid > 0 || counts.owed > 0 || counts.kegCost > 0 || due.length > 0) && (
         <Card tone="warn">
           <span className="text-[15px] font-semibold">{t('owner.todo')}</span>
           {counts.pending > 0 && <Link to="/users" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_pending', { n: counts.pending })}</span><b>›</b></Link>}
@@ -213,6 +214,7 @@ export default function OwnerHome() {
           {counts.receipts > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_receipts', { n: counts.receipts })}</span><b>›</b></Link>}
           {due.map((k) => <Link key={k} to={`/accounting?new=1&bill=${k}`} className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_due', { what: t(`acct.b_${k}`) })}</span><b>›</b></Link>)}
           {counts.unpaid > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_unpaid', { n: counts.unpaid })}</span><b>›</b></Link>}
+          {counts.kegCost > 0 && <Link to="/kegs" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_keg_cost', { n: counts.kegCost })}</span><b>›</b></Link>}
           {counts.owed > 0 && <Link to="/accounting" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.t_owed', { n: counts.owed })}</span><b>›</b></Link>}
           {counts.mixed > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_mixed')} ({counts.mixed})</span><b>›</b></Link>}
           {counts.fixes > 0 && <Link to="/accounting?tab=pos" className="flex min-h-10 items-center justify-between text-sm"><span>{t('owner.pos_fixes')} ({counts.fixes})</span><b>›</b></Link>}
