@@ -120,10 +120,10 @@ function MissingRow({ x, led, onDone }: { x: TxResult; led: Led[]; onDone: () =>
       <span className="text-xs text-muted">{fmtDateTime(tx.occurred_at)} · {tx.acct}</span>
       <Tip>{t(`bank.m_${tip.k}`, { n: tip.n, l: tip.list, c: tip.cat ? t(`acct.c_${tip.cat}`, { defaultValue: tip.cat }) : '' })}</Tip>
       {tip.k === 'owed' && <Button small variant="primary" disabled={busy} onClick={() => repay(tip.ids!)}>{t('bank.do_owed')}</Button>}
-      {x.near.slice(0, 3).map((l) => <Button key={l.id} small disabled={busy} onClick={() => link(l)}>{t('bank.link', { v: l.vendor || l.description || '–', d: fmtDate(l.entry_date) })}</Button>)}
+      {x.near.slice(0, 3).map((l) => <Button key={l.id} small variant="primary" disabled={busy} onClick={() => link(l)}>{t('bank.link', { v: l.vendor || l.description || '–', d: fmtDate(l.entry_date) })}</Button>)}
       {err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
       <div className="grid grid-cols-2 gap-2">
-        <Button small variant="primary" disabled={busy} onClick={create}>{t('bank.create')}</Button>
+        <Button small variant={x.near.length || tip.k === 'owed' ? 'ghost' : 'primary'} disabled={busy} onClick={create}>{t('bank.create')}</Button>
         <Button small disabled={busy} onClick={() => { setBusy(true); finish('ignored', null) }}>{t('bank.ignore')}</Button>
       </div>
     </div>
