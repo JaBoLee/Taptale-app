@@ -1142,7 +1142,7 @@
     "check": "Checked from bank email",
     "flows": "Estimated money in",
     "flows_hint": "From the balance difference between two consecutive emails (all incoming transfers), compared with POS transfer sales in the same window. Cash excluded.",
-    "vs_pos": "POS transfer {{p}} · diff {{d}}"
+    "vs_pos": "Shift-close transfers {{p}} · diff {{d}}"
   },
   "duty": {
     "add": "Add duty",
@@ -1277,7 +1277,8 @@
     "delete": "Delete this",
     "delete_sure": "Confirm delete",
     "deleted": "Duplicate deleted",
-    "delete_failed": "Could not delete (linked to other data)"
+    "delete_failed": "Could not delete (linked to other data)",
+    "reason": "Duplicate"
   },
   "credit": {
     "title": "Beer credit terms",
@@ -1293,5 +1294,34 @@
     "remove": "Remove this photo",
     "n": "Photo {{n}}",
     "count": "{{n}} photos"
+  },
+  "ledit": {
+    "edit": "Edit entry",
+    "cancel": "Cancel entry",
+    "reason": "Reason for the change (optional)",
+    "reason_must": "Reason (required)",
+    "reason_ph": "e.g. wrong amount, entered twice",
+    "drawer_note": "Paid from the drawer: changing the amount also changes the drawer cash · date and payment method are locked",
+    "keg_note": "The keg cost on the Draft page will follow this amount",
+    "repaid_note": "The shop already repaid the partner for this entry. Check that the repaid amount still matches",
+    "reported_note": "The accountant file for this month was already downloaded. Send a new one",
+    "cancel_title": "Cancel this {{a}} entry?",
+    "cancel_note": "It will no longer count in the accounts, but you can restore it · stock already received does not change",
+    "cancel_drawer": "The drawer cash will no longer be reduced by it",
+    "cancel_ok": "Yes, cancel it",
+    "history": "Change history ({{n}})",
+    "a_cancel": "Cancelled",
+    "a_restore": "Restored",
+    "f_entity": "In the name of",
+    "lines_only": "Items edited",
+    "why": "Reason: {{r}}",
+    "cancelled": "Cancelled this month ({{n}})",
+    "cancelled_by": "By {{w}} · {{r}}",
+    "restore": "Restore",
+    "e_changed": "Someone already changed this entry. Reopen the Accounting page before editing",
+    "e_drawer_locked": "Date and payment method of a drawer entry cannot be changed",
+    "e_reason_required": "Enter a reason first",
+    "e_holder_required": "Choose a person first",
+    "e_not_owner": "Owners only"
   }
 }

@@ -14,7 +14,10 @@ import { DupGuard, DupesCard, findSimilar, type Similar } from '../components/Du
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
-  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null }
+  doc_no?: string | null; holder_id?: string | null; cash_movement_id?: string | null; entity?: 'hp' | 'iew' | null; evidence_url?: string | null; needs_check?: string | null; paid_on?: string | null
+  updated_at?: string; reimbursed_at?: string | null }
+/** ประวัติการแก้/ยกเลิกรายการบัญชี (migration 0032) */
+interface Hist { id: string; ledger_id: string; action: 'edit' | 'cancel' | 'restore'; reason: string | null; before: Entry | null; after: Entry | null; restored_at: string | null; by_id: string | null; created_at: string }
 interface Rcpt { id: string; photo_path: string | null; extra_paths?: string[] | null; drive_file_id?: string | null; supplier_hint: string | null; note: string | null; created_at: string; uploaded_by: string
   kind?: string; supplier_id?: string | null; vendor?: string | null; doc_no?: string | null; amount?: number | null; drive_url?: string | null; ocr?: Ocr | null }
 /** ผลที่ AI อ่านจากบิลในโฟลเดอร์ Drive (Edge Function receipt-inbox) */
@@ -329,11 +332,19 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   )
 }
 
-function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSaved: () => void }) {
+/** ข้อความผิดพลาดจากฟังก์ชัน ledger_edit / ledger_cancel / ledger_restore */
+const EDIT_ERR = ['changed', 'drawer_locked', 'reason_required', 'holder_required', 'not_owner']
+const editErr = (m: string | undefined, t: (k: string) => string) => { const k = EDIT_ERR.find((x) => m?.includes(x)); return k ? t(`ledit.e_${k}`) : t('common.save_failed') }
+
+interface EditForm { entry_date: string; amount: string; category: string; vendor: string; doc_no: string; description: string; channel: string; holder: string; paid_on: string; inv_hp: boolean; lines: Line[]; reason: string }
+
+function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: Entry; lines: LineRow[]; owners: Member[]; ready: boolean; hist: Hist[]; reported: string | null; onSaved: () => void }) {
   const { t } = useTranslation()
   const [url, setUrl] = useState<string | null>(null)
-  const [edit, setEdit] = useState<{ vendor: string; doc_no: string; inv_hp: boolean; lines: Line[] } | null>(null)
+  const [f, setF] = useState<EditForm | null>(null)
+  const [cancelWhy, setCancelWhy] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
     if (!e.receipt_id) return
     sb.from('receipts').select('photo_path, drive_url').eq('id', e.receipt_id).maybeSingle().then(async ({ data }) => {
@@ -342,31 +353,101 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
     })
   }, [e.receipt_id])
   const total = lines.reduce((n, l) => n + Number(l.amount), 0)
+  const expense = e.direction === 'expense', drawer = !!e.cash_movement_id
+  const startLines = () => (lines.length ? fromRows(lines) : [emptyLine()])
+  const start = () => { setErr(null); setCancelWhy(null); setF({ entry_date: e.entry_date, amount: String(e.amount), category: e.category ?? 'other', vendor: e.vendor ?? '', doc_no: e.doc_no ?? '', description: e.description ?? '',
+    channel: e.channel ?? '', holder: e.holder_id ?? '', paid_on: e.paid_on ?? '', inv_hp: !!e.invoice_to_hp, lines: startLines(), reason: '' }) }
   const checked = async () => { setBusy(true); await sb.from('ledger').update({ needs_check: null }).eq('id', e.id); setBusy(false); onSaved() }
+  const amountChanged = !!f && Math.abs(Number(f.amount) - e.amount) > 0.001
+  const isReported = (d: string) => !!reported && d.slice(0, 7) <= reported
+
   const save = async () => {
-    if (!edit) return
-    setBusy(true)
-    await sb.from('ledger').update({ vendor: edit.vendor || null, doc_no: edit.doc_no || null, invoice_to_hp: e.direction === 'expense' && edit.inv_hp,
-      ...(e.direction === 'expense' && e.entity ? { entity: edit.inv_hp ? 'hp' : 'iew' } : {}) }).eq('id', e.id)
-    await saveLedgerLines(e.id, edit.lines, e.cash_movement_id, e.receipt_id)
-    setBusy(false); setEdit(null); onSaved()
+    if (!f) return
+    setBusy(true); setErr(null)
+    let error: { message: string } | null = null
+    if (ready) {
+      // ส่งเฉพาะช่องที่เปลี่ยน
+      const next: Record<string, unknown> = { entry_date: f.entry_date, amount: Number(f.amount), category: f.category, vendor: f.vendor.trim() || null, doc_no: f.doc_no.trim() || null, description: f.description.trim() || null,
+        channel: f.channel || null, holder_id: needsWho(f.channel) ? f.holder || null : null, paid_on: f.channel === 'partner' ? null : f.paid_on || null, invoice_to_hp: expense && f.inv_hp }
+      const cur: Record<string, unknown> = { ...e, category: e.category ?? 'other', invoice_to_hp: !!e.invoice_to_hp }
+      const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== (cur[k] ?? null)))
+      const linesChanged = JSON.stringify(f.lines) !== JSON.stringify(startLines())
+      if (Object.keys(patch).length || linesChanged) ({ error } = await sb.rpc('ledger_edit', { p_id: e.id, p_patch: patch, p_reason: f.reason.trim() || null, p_seen: e.updated_at ?? null }))
+      if (!error && linesChanged) error = await saveLedgerLines(e.id, f.lines, e.cash_movement_id, e.receipt_id)
+    } else {
+      ({ error } = await sb.from('ledger').update({ vendor: f.vendor || null, doc_no: f.doc_no || null, invoice_to_hp: expense && f.inv_hp, ...(expense && e.entity ? { entity: f.inv_hp ? 'hp' : 'iew' } : {}) }).eq('id', e.id))
+      if (!error) error = await saveLedgerLines(e.id, f.lines, e.cash_movement_id, e.receipt_id)
+    }
+    setBusy(false)
+    if (error) { setErr(editErr(error.message, t)); return }
+    setF(null); onSaved()
   }
-  if (edit) return (
-    <div className="flex flex-col gap-2 rounded-xl bg-paper p-2">
-      <div className="grid grid-cols-2 gap-2">
-        <Field label={e.direction === 'income' ? t('acct.payer') : t('acct.vendor')}><input className={inputCls} value={edit.vendor} onChange={(x) => setEdit({ ...edit, vendor: x.target.value })} /></Field>
-        <Field label={t('acct.doc_no')}><input className={inputCls} value={edit.doc_no} onChange={(x) => setEdit({ ...edit, doc_no: x.target.value })} /></Field>
+  const cancel = async () => {
+    setBusy(true); setErr(null)
+    const { error } = await sb.rpc('ledger_cancel', { p_id: e.id, p_reason: cancelWhy })
+    setBusy(false)
+    if (error) { setErr(editErr(error.message, t)); return }
+    setCancelWhy(null); onSaved()
+  }
+
+  if (f) {
+    const base = expense ? ['transfer', 'owner_cash', 'partner'] : ['transfer', 'cash']
+    const chans = (e.channel && !base.includes(e.channel) ? [e.channel, ...base] : base) as string[]
+    const amt = Number(f.amount)
+    const ok = !ready || (!!amt && !!f.entry_date && !(needsWho(f.channel) && !f.holder) && !(amountChanged && !f.reason.trim()))
+    return (
+      <div className="flex flex-col gap-3 rounded-xl bg-paper p-3">
+        {ready && (
+          <>
+            <div className="grid grid-cols-2 gap-2">
+              <Field label={t('common.amount')}><input className={inputCls} inputMode="decimal" value={f.amount} onChange={(x) => setF({ ...f, amount: x.target.value })} /></Field>
+              <Field label={t('common.date')}><input type="date" className={inputCls} disabled={drawer} value={f.entry_date} onChange={(x) => setF({ ...f, entry_date: x.target.value })} /></Field>
+            </div>
+            {drawer && <span className="rounded-xl bg-tealbg px-3 py-2 text-xs text-tealink">{t('ledit.drawer_note')}</span>}
+            {e.source === 'keg' && amountChanged && <span className="rounded-xl bg-tealbg px-3 py-2 text-xs text-tealink">{t('ledit.keg_note')}</span>}
+            <Field label={t('acct.category')}>
+              <select className={inputCls} value={f.category} onChange={(x) => setF({ ...f, category: x.target.value })}>
+                {[...new Set([f.category, ...CATS])].map((c) => <option key={c} value={c}>{t(`acct.c_${c}`, { defaultValue: c })}</option>)}
+              </select>
+            </Field>
+            {!drawer && (
+              <>
+                <span className="-mb-1.5 text-[13px] font-semibold text-ink">{t(expense ? 'acct.channel' : 'acct.received_by')}</span>
+                <Seg label={t(expense ? 'acct.channel' : 'acct.received_by')} value={f.channel} onChange={(v) => setF({ ...f, channel: v, paid_on: v !== 'partner' && !f.paid_on && !e.channel ? ymd() : f.paid_on })}
+                  options={chans.map((c) => ({ value: c, label: t(!expense && (c === 'cash' || c === 'transfer') ? `acct.ch_in_${c}` : `acct.ch_${c}`) }))} />
+                {needsWho(f.channel) && (
+                  <Field label={t(f.channel === 'partner' ? 'acct.partner_who' : 'acct.holder')}>
+                    <select className={inputCls} value={f.holder} onChange={(x) => setF({ ...f, holder: x.target.value })}>
+                      <option value="">{t('common.choose')}</option>
+                      {owners.map((o) => <option key={o.id} value={o.id}>{o.display_name}</option>)}
+                    </select>
+                  </Field>
+                )}
+                {expense && f.channel && f.channel !== 'partner' && <PaidOn value={f.paid_on} onChange={(v) => setF({ ...f, paid_on: v })} />}
+                {e.reimbursed_at && (amountChanged || f.channel !== 'partner') && <span className="rounded-xl bg-amberbg px-3 py-2 text-xs text-amberink">{t('ledit.repaid_note')}</span>}
+              </>
+            )}
+          </>
+        )}
+        <div className="grid grid-cols-2 gap-2">
+          <Field label={expense ? t('acct.vendor') : t('acct.payer')}><input className={inputCls} value={f.vendor} onChange={(x) => setF({ ...f, vendor: x.target.value })} /></Field>
+          <Field label={t('acct.doc_no')}><input className={inputCls} value={f.doc_no} onChange={(x) => setF({ ...f, doc_no: x.target.value })} /></Field>
+        </div>
+        {ready && <Field label={t('common.note')}><input className={inputCls} value={f.description} onChange={(x) => setF({ ...f, description: x.target.value })} /></Field>}
+        {expense && (
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.inv_hp} onChange={(x) => setF({ ...f, inv_hp: x.target.checked })} />{t('acct.inv_hp')}
+          </label>
+        )}
+        <LineEditor lines={f.lines} onChange={(ls) => setF({ ...f, lines: ls })} />
+        {linesTotal(f.lines) > 0 && Math.abs(linesTotal(f.lines) - amt) > 0.5 && <span className="text-xs text-warn">{t('lines.mismatch', { a: fmtMoney(linesTotal(f.lines)), b: fmtMoney(amt) })}</span>}
+        {ready && (isReported(e.entry_date) || isReported(f.entry_date)) && <span className="rounded-xl bg-amberbg px-3 py-2 text-xs text-amberink">{t('ledit.reported_note')}</span>}
+        {ready && <Field label={t(amountChanged ? 'ledit.reason_must' : 'ledit.reason')}><input className={inputCls} value={f.reason} placeholder={t('ledit.reason_ph')} onChange={(x) => setF({ ...f, reason: x.target.value })} /></Field>}
+        {err && <Msg msg={{ ok: false, text: err }} />}
+        <div className="grid grid-cols-2 gap-2"><Button onClick={() => setF(null)}>{t('common.back')}</Button><Button variant="primary" disabled={busy || !ok} onClick={save}>{t('common.save')}</Button></div>
       </div>
-      {e.direction === 'expense' && (
-        <label className="flex min-h-11 items-center gap-2 text-sm">
-          <input type="checkbox" className="h-5 w-5 accent-amberink" checked={edit.inv_hp} onChange={(x) => setEdit({ ...edit, inv_hp: x.target.checked })} />{t('acct.inv_hp')}
-        </label>
-      )}
-      <LineEditor lines={edit.lines} onChange={(ls) => setEdit({ ...edit, lines: ls })} />
-      {edit.lines.length > 0 && Math.abs(linesTotal(edit.lines) - e.amount) > 0.5 && <span className="text-xs text-warn">{t('lines.mismatch', { a: fmtMoney(linesTotal(edit.lines)), b: fmtMoney(e.amount) })}</span>}
-      <div className="grid grid-cols-2 gap-2"><Button onClick={() => setEdit(null)}>{t('common.cancel')}</Button><Button variant="primary" disabled={busy} onClick={save}>{t('common.save')}</Button></div>
-    </div>
-  )
+    )
+  }
   return (
     <div className="flex flex-col gap-1 rounded-xl bg-paper p-2 text-sm">
       {e.description && <span className="text-muted">{e.description}</span>}
@@ -379,12 +460,90 @@ function EntryDetail({ e, lines, onSaved }: { e: Entry; lines: LineRow[]; onSave
       ))}
       {lines.length > 0 && Math.abs(total - e.amount) > 0.5 && <span className="text-xs text-warn">{t('lines.mismatch', { a: fmtMoney(total), b: fmtMoney(e.amount) })}</span>}
       {lines.length === 0 && <span className="text-xs text-muted">{t('lines.none')}</span>}
-      <div className="flex flex-wrap gap-2 pt-1">
-        {(url || e.evidence_url) && <a href={url ?? e.evidence_url ?? ''} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl border-[1.5px] border-edge bg-white px-3 text-sm font-semibold">{t(url ? 'acct.receipt_photo' : 'acct.evidence')}</a>}
-        {e.needs_check && <Button small disabled={busy} onClick={checked}>{t('acct.mark_checked')}</Button>}
-        <Button small onClick={() => setEdit({ vendor: e.vendor ?? '', doc_no: e.doc_no ?? '', inv_hp: !!e.invoice_to_hp, lines: lines.length ? fromRows(lines) : [emptyLine()] })}>{t('lines.edit')}</Button>
-      </div>
+      <HistList hist={hist} owners={owners} />
+      {cancelWhy === null ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          {(url || e.evidence_url) && <a href={url ?? e.evidence_url ?? ''} target="_blank" rel="noreferrer" className="flex min-h-11 items-center rounded-xl border-[1.5px] border-edge bg-white px-3 text-sm font-semibold">{t(url ? 'acct.receipt_photo' : 'acct.evidence')}</a>}
+          {e.needs_check && <Button small disabled={busy} onClick={checked}>{t('acct.mark_checked')}</Button>}
+          {e.source !== 'pos' && <Button small variant="primary" onClick={start}>{t(ready ? 'ledit.edit' : 'lines.edit')}</Button>}
+          {ready && e.source !== 'pos' && <Button small variant="danger" onClick={() => { setErr(null); setCancelWhy('') }}>{t('ledit.cancel')}</Button>}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-2 rounded-xl bg-badbg p-3">
+          <b className="text-bad">{t('ledit.cancel_title', { a: fmtMoney(e.amount) })}</b>
+          <span className="text-xs text-ink2">{t('ledit.cancel_note')}{drawer ? ` ${t('ledit.cancel_drawer')}` : ''}{isReported(e.entry_date) ? ` ${t('ledit.reported_note')}` : ''}</span>
+          <Field label={t('ledit.reason_must')}><input className={inputCls} value={cancelWhy} placeholder={t('ledit.reason_ph')} onChange={(x) => setCancelWhy(x.target.value)} /></Field>
+          {err && <Msg msg={{ ok: false, text: err }} />}
+          <div className="grid grid-cols-2 gap-2"><Button onClick={() => setCancelWhy(null)}>{t('common.back')}</Button><Button variant="solidDanger" disabled={busy || !cancelWhy.trim()} onClick={cancel}>{t('ledit.cancel_ok')}</Button></div>
+        </div>
+      )}
     </div>
+  )
+}
+
+/** ประวัติการแก้ของรายการนี้: ใคร เมื่อไร ช่องไหน จากอะไรเป็นอะไร */
+function HistList({ hist, owners }: { hist: Hist[]; owners: Member[] }) {
+  const { t } = useTranslation()
+  if (!hist.length) return null
+  const who = (id: string | null | undefined) => owners.find((o) => o.id === id)?.display_name ?? '–'
+  const show = (k: string, v: unknown): string => {
+    if (v == null || v === '') return '–'
+    if (k === 'amount') return fmtMoney(Number(v))
+    if (k === 'entry_date' || k === 'paid_on') return fmtDate(String(v))
+    if (k === 'category') return t(`acct.c_${v}`, { defaultValue: String(v) })
+    if (k === 'channel') return t(`acct.ch_${v}`)
+    if (k === 'holder_id') return who(String(v))
+    if (k === 'invoice_to_hp') return t(v ? 'acct.ent_hp' : 'acct.ent_iew')
+    return String(v)
+  }
+  const label: Record<string, string> = { amount: t('common.amount'), entry_date: t('common.date'), paid_on: t('acct.paid_on'), category: t('acct.category'), channel: t('acct.channel'), holder_id: t('acct.holder'),
+    invoice_to_hp: t('ledit.f_entity'), vendor: t('acct.vendor'), doc_no: t('acct.doc_no'), description: t('common.note') }
+  return (
+    <details className="rounded-xl bg-white px-3 py-1">
+      <summary className="flex min-h-11 cursor-pointer items-center text-xs font-semibold text-ink2">{t('ledit.history', { n: hist.length })}</summary>
+      {hist.map((h) => {
+        const b = (h.before ?? {}) as unknown as Record<string, unknown>, a = (h.after ?? {}) as unknown as Record<string, unknown>
+        const diffs = h.action === 'edit' ? Object.keys(label).filter((k) => (b[k] ?? null) !== (a[k] ?? null)) : []
+        return (
+          <div key={h.id} className="flex flex-col border-t border-line py-2 text-xs">
+            <span className="text-muted">{fmtDateTime(h.created_at)} · {who(h.by_id)}{h.action !== 'edit' ? ` · ${t(`ledit.a_${h.action}`)}` : ''}</span>
+            {diffs.map((k) => <span key={k}>{label[k]}: {show(k, b[k])} → <b>{show(k, a[k])}</b></span>)}
+            {h.action === 'edit' && !diffs.length && <span>{t('ledit.lines_only')}</span>}
+            {h.reason && <span className="text-ink2">{t('ledit.why', { r: h.reason })}</span>}
+          </div>
+        )
+      })}
+    </details>
+  )
+}
+
+/** รายการที่ยกเลิกของเดือนนี้ → กู้คืนได้ */
+function CancelledCard({ list, owners, onDone }: { list: Hist[]; owners: Member[]; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  if (!list.length) return null
+  const restore = async (h: Hist) => {
+    setBusy(true)
+    const { error } = await sb.rpc('ledger_restore', { p_history: h.id })
+    setBusy(false)
+    setMsg(error ? { ok: false, text: editErr(error.message, t) } : null)
+    if (!error) onDone()
+  }
+  return (
+    <details className="rounded-[18px] bg-white px-4 py-3 shadow-[0_1px_0_var(--color-line)]">
+      <summary className="flex min-h-11 cursor-pointer items-center text-[15px] font-semibold">{t('ledit.cancelled', { n: list.length })}</summary>
+      <Msg msg={msg} />
+      {list.map((h) => (
+        <div key={h.id} className="flex items-center justify-between gap-2 border-t border-line py-2">
+          <span className="flex min-w-0 flex-col">
+            <span className="text-sm line-through">{h.before?.vendor || h.before?.description || t(`acct.c_${h.before?.category ?? 'other'}`)} · {fmtMoney(Number(h.before?.amount))}</span>
+            <span className="text-xs text-muted">{fmtDate(h.before!.entry_date)} · {t('ledit.cancelled_by', { w: owners.find((o) => o.id === h.by_id)?.display_name ?? '–', r: h.reason ?? '' })}</span>
+          </span>
+          <Button small disabled={busy} onClick={() => restore(h)}>{t('ledit.restore')}</Button>
+        </div>
+      ))}
+    </details>
   )
 }
 
@@ -958,6 +1117,12 @@ export default function Accounting() {
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
   const [showAll, setShowAll] = useState(false)
+  // ประวัติการแก้ (0032) · ยังไม่ได้รัน migration → ready=false ใช้หน้าแก้แบบเดิม
+  const [hist, setHist] = useState<Hist[]>([])
+  const [cancelled, setCancelled] = useState<Hist[]>([])
+  const [ready, setReady] = useState(false)
+  const [reported, setReported] = useState<string | null>(null)
+  useEffect(() => { sb.from('app_settings').select('value').eq('key', 'month_report').maybeSingle().then(({ data }) => setReported((data as { value?: { last?: string } } | null)?.value?.last ?? null)) }, [])
   useEffect(() => { loadMembers().then((ms) => setOwners(ms.filter((x) => x.role === 'owner'))) }, [])
 
   const load = useCallback(async () => {
@@ -985,6 +1150,13 @@ export default function Accounting() {
       ...chunks(mids).map((c) => sb.from('ledger_lines').select('*').in('cash_movement_id', c)),
       ...chunks(rids).map((c) => sb.from('ledger_lines').select('*').in('receipt_id', c)),
     ])
+    const [cx, ...hs] = await Promise.all([
+      sb.from('ledger_history').select('*').eq('action', 'cancel').is('restored_at', null).gte('before->>entry_date', from).lt('before->>entry_date', to).order('created_at', { ascending: false }),
+      ...chunks(ids).map((c) => sb.from('ledger_history').select('*').in('ledger_id', c)),
+    ])
+    setReady(!cx.error)
+    setCancelled((cx.data as Hist[]) ?? [])
+    setHist(hs.flatMap((r) => (r.data as Hist[]) ?? []).sort((x, y) => y.created_at.localeCompare(x.created_at)))
     setLines([...new Map(res.flatMap((r) => (r.data as LineRow[]) ?? []).map((l) => [l.id, l])).values()])
   }, [month])
   useEffect(() => { load() }, [load])
@@ -1051,12 +1223,14 @@ export default function Accounting() {
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>
-              {open === e.id && <EntryDetail e={e} lines={ls} onSaved={load} />}
+              {open === e.id && <EntryDetail e={e} lines={ls} owners={owners} ready={ready} hist={hist.filter((h) => h.ledger_id === e.id)} reported={reported} onSaved={load} />}
             </div>
           )
         })}
         {!showAll && entries.length > 30 && <Button onClick={() => setShowAll(true)}>{t('acct.show_all', { n: entries.length })}</Button>}
       </Card>
+
+      <CancelledCard list={cancelled} owners={owners} onDone={load} />
 
       <details className="rounded-[18px] bg-white px-4 py-3 shadow-[0_1px_0_var(--color-line)]" open={!!tool || showExport}>
         <summary className="min-h-9 cursor-pointer text-[15px] font-semibold">{t('acct.tools')}</summary>

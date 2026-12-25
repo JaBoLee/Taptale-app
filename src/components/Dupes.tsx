@@ -58,7 +58,9 @@ export function DupesCard({ onDone }: { onDone: () => void }) {
   }
   const remove = async (x: Similar) => {
     if (sure !== x.id) { setSure(x.id); return }
-    const { error } = await sb.from('ledger').delete().eq('id', x.id)
+    // ยกเลิกแบบเก็บประวัติ กู้คืนได้ (0032)
+    let { error } = await sb.rpc('ledger_cancel', { p_id: x.id, p_reason: t('dup.reason') })
+    if (error?.code === 'PGRST202') ({ error } = await sb.from('ledger').delete().eq('id', x.id)) // ยังไม่ได้รัน 0032
     setSure(null)
     setMsg(error ? { ok: false, text: t('dup.delete_failed') } : { ok: true, text: t('dup.deleted') })
     load(); onDone()
