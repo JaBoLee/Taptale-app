@@ -67,7 +67,8 @@
     "confirm": "Confirm",
     "export": "Export CSV",
     "none": "Nothing yet",
-    "loading": "Loading…"
+    "loading": "Loading…",
+    "update_ready": "New version · tap to update"
   },
   "users": {
     "title": "User accounts",
@@ -739,7 +740,13 @@
     "search": "Search vendor, number or amount",
     "f_hit": "{{n}} found",
     "m_balance": "Balances",
-    "pos_old": "Account sheet and old POS data"
+    "pos_old": "Account sheet and old POS data",
+    "more": "Show more ({{n}} entries)",
+    "prev": "Previous",
+    "next": "Next",
+    "less": "Show latest 5 only",
+    "need_amount": "Enter the total first, then confirm again",
+    "need_holder": "Choose who holds or paid first"
   },
   "pay": {
     "title": "Payroll",

@@ -12,7 +12,7 @@ export default defineConfig({
     react(),
     tailwindcss(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       workbox: { navigateFallbackDenylist: [/\/privacy/] },
       includeAssets: ['icon.svg', 'apple-touch-icon.png', 'favicon-32.png', 'logo.png'],
       manifest: {

@@ -151,6 +151,14 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     })
   }, [r.id, r.ocr?.ai])
   const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  /** บันทึกไม่สำเร็จ: บอกเหตุผลบนจอ ไม่ปล่อยให้เงียบ */
+  const fail = (m?: string) => { setBusy(false); setMsg({ ok: false, text: `${t('common.save_failed')}${m ? ` (${m})` : ''}` }) }
+  /** ปิดใบเสร็จออกจากคิว — ถ้าไม่มีแถวถูกแก้ (สิทธิ์/หายไปแล้ว) ถือว่าไม่สำเร็จ */
+  const closeReceipt = async (patch: Record<string, unknown>) => {
+    const { data, error } = await sb.from('receipts').update(patch).eq('id', r.id).select('id')
+    return error?.message ?? (data?.length ? null : 'receipts')
+  }
   useEffect(() => { photoUrl(r.photo_path).then((u) => setUrl(u ?? driveThumb(r.drive_file_id))) }, [r.photo_path, r.drive_file_id])
   // ใบเสร็จมาหลายใบ/หลายหน้า: รูปที่เหลือแสดงต่อท้ายรูปแรก
   const [extraUrls, setExtraUrls] = useState<string[]>([])
@@ -185,7 +193,10 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       const { count } = await sb.from('ledger_lines').select('id', { count: 'exact', head: true }).eq('ledger_id', m.id)
       if (!count) await sb.from('ledger_lines').update({ ledger_id: m.id }).eq('receipt_id', r.id)
     }
-    if (!error) { await learn(); await sb.from('receipts').update({ status: 'posted' }).eq('id', r.id) }
+    if (error) return fail(error.message)
+    await learn()
+    const e2 = await closeReceipt({ status: 'posted' })
+    if (e2) return fail(e2)
     setBusy(false); onDone()
   }
   /** สลิปนี้จ่ายรายการค้างจ่ายที่ติ๊กไว้ → ใส่ช่องทาง/วันที่จ่าย/หลักฐานให้รายการเดิม ไม่ลงรายจ่ายซ้ำ · เงินที่เกิน = รายจ่ายใหม่ส่วนต่าง */
@@ -208,7 +219,9 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
         paid_on: f.channel === 'partner' ? null : paidOn, invoice_to_hp: f.inv_hp, evidence_url: r.drive_url ?? null })
       error = res.error
     }
-    if (!error) await sb.from('receipts').update({ status: 'posted', ocr: { ...(ai ?? {}), posted: { paid: [...ticks], rest } } }).eq('id', r.id)
+    if (error) return fail(error.message)
+    const e2 = await closeReceipt({ status: 'posted', ocr: { ...(ai ?? {}), posted: { paid: [...ticks], rest } } })
+    if (e2) return fail(e2)
     setBusy(false); onDone()
   }
   const keepAsk = async () => {
@@ -222,7 +235,9 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (ticks.size) return postPays()
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
-    if (!amount || (needsWho(f.channel) && !f.holder && !fromDrawer)) return
+    if (!amount) { setMsg({ ok: false, text: t('acct.need_amount') }); return }
+    if (needsWho(f.channel) && !f.holder && !fromDrawer) { setMsg({ ok: false, text: t('acct.need_holder') }); return }
+    setMsg(null)
     setBusy(true)
     // ลงใหม่ (ไม่ได้ผูกรายการเดิม): มีรายจ่ายยอดเท่ากัน ±3 วัน → ถามก่อน
     if (!linked && !force) {
@@ -246,10 +261,13 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (!error && id) error = await saveLedgerLines(id, lines, linked?.cash_movement_id, r.id)
     if (!error && r.supplier_id) await sb.from('suppliers').update({ invoice_to_hp: f.inv_hp }).eq('id', r.supplier_id)
     if (!error && ai && id) { await sb.from('ledger').update({ evidence_url: r.drive_url ?? null }).eq('id', id); await learn() }
-    if (!error) await sb.from('receipts').update({ status: 'posted', ocr: ai ? { ...ai, posted: { vendor: f.vendor, amount } } : { vendor: f.vendor, amount, vat: f.vat ? Number(f.vat) : null } }).eq('id', r.id)
+    // ลงรายจ่ายไปแล้วแต่ขั้นหลังล้ม: จำรายการไว้ กดซ้ำจะแก้รายการเดิม ไม่ลงซ้ำ
+    if (error) { if (id && !linked) setLinked({ id, cash_movement_id: null }); return fail(error.message) }
+    const e2 = await closeReceipt({ status: 'posted', ocr: ai ? { ...ai, posted: { vendor: f.vendor, amount } } : { vendor: f.vendor, amount, vat: f.vat ? Number(f.vat) : null } })
+    if (e2) { if (id && !linked) setLinked({ id, cash_movement_id: null }); return fail(e2) }
     setBusy(false); onDone()
   }
-  const reject = async () => { setBusy(true); await sb.from('receipts').update({ status: 'rejected' }).eq('id', r.id); setBusy(false); onDone() }
+  const reject = async () => { setBusy(true); const e2 = await closeReceipt({ status: 'rejected' }); if (e2) return fail(e2); setBusy(false); onDone() }
 
   return (
     <div className="flex flex-col gap-2.5 border-t border-line pt-3">
@@ -326,9 +344,10 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
         <input type="checkbox" className="h-5 w-5 accent-amberink" checked={f.has_tax_invoice} onChange={(e) => setF({ ...f, has_tax_invoice: e.target.checked })} />{t('acct.tax_invoice')}
       </label>
       <DupGuard list={dup} busy={busy} onCancel={() => setDup([])} onConfirm={() => post(true)} />
+      <Msg msg={msg} />
       <div className="grid grid-cols-2 gap-2">
         <Button disabled={busy} onClick={reject}>{t('acct.reject')}</Button>
-        <Button variant="primary" disabled={busy || !(Number(f.amount) || linesTotal(lines)) || (needsWho(f.channel) && !f.holder && linked?.source !== 'cash_drawer')} onClick={() => post()}>{t('acct.post')}</Button>
+        <Button variant="primary" disabled={busy} onClick={() => post()}>{t('acct.post')}</Button>
       </div>
     </div>
   )
