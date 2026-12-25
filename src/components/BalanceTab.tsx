@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, fmtMoney, fmtDate } from '../lib/db'
 import { Button, Card, Empty, Field, Msg, Row, inputCls } from './ui'
+import { Group } from './Group'
 
 const RESERVE_PREFIX = 'KBank วิชัย'
 
@@ -15,8 +16,8 @@ const KINDS: Kind[] = ['opening', 'owner_in', 'repay', 'owner_out', 'adjust']
 export const moveSigned = (m: { kind: Kind; amount: number }) => (m.kind === 'repay' || m.kind === 'owner_out' ? -Number(m.amount) : Number(m.amount))
 const total = (b: Book | null) => (b ? Number(b.capital) + Number(b.pos) + Number(b.income) - Number(b.expense) : 0)
 
-/** บัญชี → เงินคงเหลือ: ยอดตามบัญชี · ตรวจกับเงินจริง + ปรับยอด · เงินทุน/หนี้ */
-export function BalanceTab() {
+/** บัญชี → เงิน: สรุปเห็นทั้งหมดด้านบน (ยอดตามบัญชี · เงินอยู่ที่ไหน · เงินสดเดือนนี้) แล้วเลือกทำในหัวข้อพับด้านล่าง */
+export function BalanceTab({ drawer, holders, children }: { drawer: { amount: number; at: string } | null; holders: { id: string; name: string; amount: number }[]; children: (actions: ReactNode) => ReactNode }) {
   const { t } = useTranslation()
   const [date, setDate] = useState(ymd())
   const [book, setBook] = useState<Book | null>(null)
@@ -86,25 +87,46 @@ export function BalanceTab() {
     setActual(v)
   }
 
+  const banks = accounts.filter((x) => !x.includes('ลิ้นชัก') && !x.includes('เจ้าของถือ'))
+  const lastOf = (acct: string) => latest.filter((c) => c.account === acct).sort((x, y) => y.check_date.localeCompare(x.check_date))[0]
+  const where = (name: string, sub: string, v: number | null) => (
+    <Row key={name} className="border-b border-line py-1.5 last:border-0">
+      <span className="flex min-w-0 flex-col"><span className="text-sm">{name}</span>{sub && <span className="text-[11px] text-muted">{sub}</span>}</span>
+      <b className={`shrink-0 tabular-nums ${v != null && v < 0 ? 'text-bad' : ''}`}>{v == null ? '–' : fmtMoney(v)}</b>
+    </Row>
+  )
+  const part = (label: string, v: string) => <span className="flex flex-col"><span className="text-[11px] text-herosub">{label}</span><b className="text-sm">{v}</b></span>
+
   return (
     <>
-      <Card>
-        <span className="text-[15px] font-semibold">{t('bal.title')}</span>
-        <span className="text-xs text-muted">{t('bal.hint')}</span>
-        <Field label={t('bal.as_of')}><input type="date" className={inputCls} value={date} max={ymd()} onChange={(e) => setDate(e.target.value || ymd())} /></Field>
+      <Card tone="dark">
+        <span className="text-herosub">{t('bal.title')}</span>
+        <b className={`text-3xl tabular-nums ${bookTotal < 0 ? 'text-bad' : 'text-amber'}`}>{book ? fmtMoney(bookTotal) : '…'}</b>
         {book && (
-          <div className="flex flex-col gap-1 text-sm tabular-nums">
-            <Row><span>{t('bal.capital')}</span><span>{fmtMoney(Number(book.capital))}</span></Row>
-            <Row><span>{t('bal.pos')}</span><span>+{fmtMoney(Number(book.pos))}</span></Row>
-            <Row><span>{t('bal.income')}</span><span>+{fmtMoney(Number(book.income))}</span></Row>
-            <Row><span>{t('bal.expense')}</span><span>−{fmtMoney(Number(book.expense))}</span></Row>
-            <Row><b>{t('bal.book')}</b><b className={bookTotal < 0 ? 'text-bad' : ''}>{fmtMoney(bookTotal)}</b></Row>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2 tabular-nums">
+            {part(t('bal.capital'), fmtMoney(Number(book.capital)))}
+            {part(t('bal.pos'), `+${fmtMoney(Number(book.pos))}`)}
+            {part(t('bal.income'), `+${fmtMoney(Number(book.income))}`)}
+            {part(t('bal.expense'), `−${fmtMoney(Number(book.expense))}`)}
           </div>
         )}
+        <label className="flex items-center justify-between gap-2 text-xs text-herosub">{t('bal.as_of')}
+          <input type="date" className="min-h-11 rounded-lg bg-white px-2 text-sm text-ink" value={date} max={ymd()} onChange={(e) => setDate(e.target.value || ymd())} />
+        </label>
       </Card>
 
       <Card>
-        <span className="text-[15px] font-semibold">{t('bal.check_title', { d: fmtDate(date) })}</span>
+        <span className="text-[15px] font-semibold">{t('bal.where')}</span>
+        <div className="flex flex-col">
+          {banks.map((x) => { const c = lastOf(x); return where(x.startsWith(RESERVE_PREFIX) ? `${x} · ${t('bal.reserve_tag')}` : x, c ? t('bal.checked_on', { d: fmtDate(c.check_date) }) : t('bal.never'), c ? c.amount : null) })}
+          {where(t('acct.cash_drawer_now'), drawer ? t('bal.closed_on', { d: fmtDate(ymd(new Date(drawer.at))) }) : '', drawer ? drawer.amount : null)}
+          {holders.map((h) => where(t('bal.held_by', { n: h.name }), '', h.amount))}
+        </div>
+      </Card>
+
+      {children(<>
+      <Group title={t('bal.g_check')}>
+        <span className="text-[13px] font-semibold">{t('bal.check_title', { d: fmtDate(date) })}</span>
         <span className="text-xs text-muted">{t('bal.check_hint')}</span>
         {accounts.map((a) => (
           <Field key={a} label={a.startsWith(RESERVE_PREFIX) ? `${a} · ${t('bal.reserve_tag')}` : a}><input className={inputCls} inputMode="decimal" value={actual[a] ?? ''} onChange={(e) => setActual({ ...actual, [a]: e.target.value })} /></Field>
@@ -140,10 +162,9 @@ export function BalanceTab() {
             ))}
           </>
         )}
-      </Card>
+      </Group>
 
-      <Card>
-        <span className="text-[15px] font-semibold">{t('bal.moves')}</span>
+      <Group title={t('bal.moves')} n={moves.length || undefined}>
         <span className="text-xs text-muted">{t('bal.moves_hint')}</span>
         <div className="grid grid-cols-2 gap-2">
           <Field label={t('bal.date')}><input type="date" className={inputCls} value={nm.move_date} onChange={(e) => setNm({ ...nm, move_date: e.target.value })} /></Field>
@@ -170,7 +191,8 @@ export function BalanceTab() {
             </div>
           )
         })}
-      </Card>
+      </Group>
+      </>)}
     </>
   )
 }

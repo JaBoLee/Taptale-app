@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import * as XLSX from 'xlsx'
 import { useTranslation } from 'react-i18next'
 import { loadPeriod, summarize } from './Dashboard'
@@ -744,38 +744,43 @@ interface CMove { id: string; direction: 'in' | 'out'; amount: number; reason: s
 interface OMove { id: string; holder_id: string; direction: 'in' | 'out'; amount: number; reason: string; note: string | null; move_date: string }
 
 /** เงินสดที่เจ้าของแต่ละคนถืออยู่ = นำไปเก็บจากลิ้นชัก − คืนเข้าลิ้นชัก − จ่ายค่าของด้วยเงินนี้ − ฝากธนาคาร ± ปรับยอด */
-function OwnerCash({ owners }: { owners: Member[] }) {
-  const { t } = useTranslation()
-  const [d, setD] = useState<{ mv: CMove[]; paid: { holder_id: string; amount: number; entry_date: string; vendor: string | null }[]; om: OMove[] } | null>(null)
-  const [f, setF] = useState({ holder: '', kind: 'deposit' as 'deposit' | 'adjust_in' | 'adjust_out', amount: '', note: '' })
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+/** เงินสดที่เจ้าของแต่ละคนถือ + เงินในลิ้นชักจากใบปิดกะล่าสุด */
+function useCashNow() {
+  const [d, setD] = useState<{ mv: CMove[]; paid: { holder_id: string; amount: number; entry_date: string; vendor: string | null }[]; om: OMove[]; drawer: { amount: number; at: string } | null } | null>(null)
   const load = useCallback(async () => {
-    const [a, b, c] = await Promise.all([
+    const [a, b, c, s] = await Promise.all([
       sb.from('cash_movements').select('id, direction, amount, reason, note, created_at, holder_id').not('holder_id', 'is', null),
       sb.from('ledger').select('holder_id, amount, entry_date, vendor').eq('channel', 'owner_cash').eq('direction', 'expense'),
       sb.from('owner_cash_moves').select('*').order('move_date'),
+      sb.from('shift_closes').select('cash_close, closed_at').not('cash_close', 'is', null).order('closed_at', { ascending: false }).limit(1),
     ])
-    if (c.error) { setD({ mv: [], paid: [], om: [] }); return }
-    setD({ mv: (a.data as CMove[]) ?? [], paid: (b.data as { holder_id: string; amount: number; entry_date: string; vendor: string | null }[]) ?? [], om: (c.data as OMove[]) ?? [] })
+    const last = (s.data as { cash_close: number; closed_at: string }[] | null)?.[0]
+    const drawer = last ? { amount: Number(last.cash_close), at: last.closed_at } : null
+    if (c.error) { setD({ mv: [], paid: [], om: [], drawer }); return }
+    setD({ mv: (a.data as CMove[]) ?? [], paid: (b.data as { holder_id: string; amount: number; entry_date: string; vendor: string | null }[]) ?? [], om: (c.data as OMove[]) ?? [], drawer })
   }, [])
   useEffect(() => { load() }, [load])
-  if (!d) return null
-  const bal = (id: string) =>
+  const bal = (id: string) => !d ? 0 :
     d.mv.filter((m) => m.holder_id === id).reduce((n, m) => n + (m.direction === 'out' ? 1 : -1) * Number(m.amount), 0)
     - d.paid.filter((p) => p.holder_id === id).reduce((n, p) => n + Number(p.amount), 0)
     + d.om.filter((o) => o.holder_id === id).reduce((n, o) => n + (o.direction === 'in' ? 1 : -1) * Number(o.amount), 0)
+  return { ready: !!d, drawer: d?.drawer ?? null, bal, load }
+}
+
+function OwnerCash({ owners, onSaved }: { owners: Member[]; onSaved: () => void }) {
+  const { t } = useTranslation()
+  const [f, setF] = useState({ holder: '', kind: 'deposit' as 'deposit' | 'adjust_in' | 'adjust_out', amount: '', note: '' })
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const add = async () => {
     if (!f.holder || !Number(f.amount)) return
     const { error } = await sb.from('owner_cash_moves').insert({ holder_id: f.holder, direction: f.kind === 'adjust_in' ? 'in' : 'out', amount: Number(f.amount),
       reason: f.kind === 'deposit' ? 'deposit' : 'adjust', note: f.note || null })
     setMsg(error ? { ok: false, text: t('common.save_failed') } : { ok: true, text: t('common.saved') })
-    if (!error) { setF({ ...f, amount: '', note: '' }); load() }
+    if (!error) { setF({ ...f, amount: '', note: '' }); onSaved() }
   }
   return (
-    <Card>
-      <span className="text-[15px] font-semibold">{t('acct.owner_cash')}</span>
+    <Group title={t('acct.owner_cash')}>
       <span className="text-xs text-muted">{t('acct.owner_cash_hint')}</span>
-      {owners.map((o) => <Row key={o.id}><span>{o.display_name}</span><b className={bal(o.id) < 0 ? 'text-bad' : ''}>{fmtMoney(bal(o.id))}</b></Row>)}
       <div className="flex flex-col gap-2 rounded-2xl border-[1.5px] border-dashed border-edge p-3">
         <Seg label={t('acct.oc_kind')} value={f.kind} onChange={(v) => setF({ ...f, kind: v })} options={[
           { value: 'deposit', label: t('acct.oc_deposit') }, { value: 'adjust_in', label: t('acct.oc_adj_in') }, { value: 'adjust_out', label: t('acct.oc_adj_out') }]} />
@@ -789,11 +794,11 @@ function OwnerCash({ owners }: { owners: Member[] }) {
         <Button disabled={!f.holder || !Number(f.amount)} onClick={add}>{t('common.save')}</Button>
         <span className="text-xs text-muted">{t('acct.oc_pay_hint')}</span>
       </div>
-    </Card>
+    </Group>
   )
 }
 
-function CashTab({ month, owners }: { month: string; owners: Member[] }) {
+function CashTab({ month, owners, onSaved, actions }: { month: string; owners: Member[]; onSaved: () => void; actions: ReactNode }) {
   const { t } = useTranslation()
   const [data, setData] = useState<{ closes: CClose[]; moves: CMove[] } | null>(null)
   const [rev, setRev] = useState(0)
@@ -801,7 +806,7 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
   const setHolder = async (m: CMove, v: string) => {
     const name = v === 'bank' ? t('close.bank') : owners.find((o) => o.id === v)?.display_name ?? null
     const { error } = await sb.from('cash_movements').update({ holder_id: v === 'bank' ? null : v, note: name }).eq('id', m.id)
-    if (!error) setRev((r) => r + 1)
+    if (!error) { setRev((r) => r + 1); onSaved() }
   }
   useEffect(() => {
     const { from, to } = monthRange(month)
@@ -811,7 +816,7 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
       sb.from('cash_movements').select('*').gte('created_at', addDays(from, -3) + 'T00:00:00+07:00').lt('created_at', to + 'T00:00:00+07:00').order('created_at'),
     ]).then(([c, m]) => setData({ closes: (c.data as CClose[]) ?? [], moves: ((m.data as CMove[]) ?? []).map((x) => ({ ...x, amount: Number(x.amount) })) }))
   }, [month, rev])
-  if (!data) return <Card><Empty>…</Empty></Card>
+  if (!data) return <><Card><Empty>…</Empty></Card>{actions}</>
   const { from } = monthRange(month)
   const inMonth = (iso: string) => ymd(new Date(iso)) >= from
   const day = (iso: string) => ymd(new Date(iso))
@@ -832,27 +837,28 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
   const float = ms.filter((m) => m.reason === 'change' || (m.direction === 'in' && m.reason === 'other')).reduce((n, m) => n + (m.direction === 'in' ? m.amount : -m.amount), 0)
   spent.forEach((m) => bump(day(m.created_at), 'e', m.amount)); kept.forEach((m) => bump(day(m.created_at), 'k', m.amount))
   const sum = (xs: CMove[]) => xs.reduce((n, m) => n + m.amount, 0)
-  const last = [...data.closes].reverse().find((c) => c.cash_close != null)
   return (
     <>
-      <div className="grid grid-cols-2 gap-2">
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.cash_sales')}</span><b className="text-ok">{fmtMoney(sales)}</b></Card>
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.cash_spent')}</span><b className="text-bad">{fmtMoney(sum(spent))}</b></Card>
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.cash_kept')}</span><b>{fmtMoney(sum(kept))}</b></Card>
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.cash_float')}</span><b>{fmtMoney(float)}</b></Card>
-      </div>
-      <Card tone="dark"><Row><span className="text-herosub">{t('acct.cash_drawer_now')}</span><b className="text-amber">{last ? fmtMoney(Number(last.cash_close)) : '–'}</b></Row>
-        <span className="text-xs text-herosub">{t('acct.cash_hint')}</span></Card>
       <Card>
-        <span className="text-[15px] font-semibold">{t('acct.cash_days')}</span>
+      <span className="text-[15px] font-semibold">{t('acct.cash_month')}</span>
+      <div className="grid grid-cols-2 gap-2">
+        <div className="flex flex-col rounded-xl bg-field p-3"><span className="text-xs text-muted">{t('acct.cash_sales')}</span><b className="text-ok">{fmtMoney(sales)}</b></div>
+        <div className="flex flex-col rounded-xl bg-field p-3"><span className="text-xs text-muted">{t('acct.cash_spent')}</span><b className="text-bad">{fmtMoney(sum(spent))}</b></div>
+        <div className="flex flex-col rounded-xl bg-field p-3"><span className="text-xs text-muted">{t('acct.cash_kept')}</span><b>{fmtMoney(sum(kept))}</b></div>
+        <div className="flex flex-col rounded-xl bg-field p-3"><span className="text-xs text-muted">{t('acct.cash_float')}</span><b>{fmtMoney(float)}</b></div>
+      </div>
+      <span className="text-xs text-muted">{t('acct.cash_hint')}</span>
+      </Card>
+      {actions}
+      <OwnerCash owners={owners} onSaved={onSaved} />
+      <Group title={t('acct.cash_days')}>
         {Object.keys(byDay).length === 0 && <Empty>{t('common.none')}</Empty>}
         {Object.entries(byDay).sort((a, b) => b[0].localeCompare(a[0])).map(([d, v]) => (
           <Row key={d}><span>{fmtDate(d)}</span><span className="text-right text-sm">{t('acct.cash_day_row', { s: fmtMoney(v.s), e: fmtMoney(v.e), k: fmtMoney(v.k) })}</span></Row>
         ))}
-      </Card>
+      </Group>
       {kept.length > 0 && (
-        <Card>
-          <span className="text-[15px] font-semibold">{t('acct.cash_kept_list')}</span>
+        <Group title={t('acct.cash_kept_list')} n={kept.length}>
           <span className="text-xs text-muted">{t('acct.kept_fix_hint')}</span>
           {kept.slice().reverse().map((m) => {
             const known = owners.some((o) => o.id === m.holder_id)
@@ -871,14 +877,12 @@ function CashTab({ month, owners }: { month: string; owners: Member[] }) {
               </Row>
             )
           })}
-        </Card>
+        </Group>
       )}
-      <OwnerCash key={rev} owners={owners} />
       {spent.length > 0 && (
-        <Card>
-          <span className="text-[15px] font-semibold">{t('acct.cash_spent_list')}</span>
+        <Group title={t('acct.cash_spent_list')} n={spent.length} total={fmtMoney(sum(spent))}>
           {spent.slice().reverse().map((m) => <Row key={m.id}><span className="flex flex-col"><span>{t(`close.r_${m.reason}`)}{m.note ? ` · ${m.note}` : ''}</span><span className="text-xs text-muted">{fmtDateTime(m.created_at)}</span></span><b className="text-bad">−{fmtMoney(m.amount)}</b></Row>)}
-        </Card>
+        </Group>
       )}
     </>
   )
@@ -1144,6 +1148,7 @@ export default function Accounting() {
   const [tab, setTab] = useState<Tab>(q.get('export') === 'prev' || x === 'pos' ? 'report' : x === 'bank' || x === 'bal' || x === 'cash' || x === 'money' ? 'money' : x === 'list' ? 'list' : 'todo')
   const [money, setMoney] = useState<'bal' | 'bank'>(x === 'bank' ? 'bank' : 'bal')
   const [dups, setDups] = useState(0)
+  const cash = useCashNow()
   const [loaded, setLoaded] = useState(false)
   const [credit, setCredit] = useState<KegCredit | null>(null)
   const bank = useBankRecon()
@@ -1279,7 +1284,11 @@ export default function Accounting() {
       {tab === 'money' && (
         <>
           <Seg label={t('acct.tab_money')} value={money} onChange={setMoney} options={[{ value: 'bal', label: t('acct.m_balance') }, { value: 'bank', label: bank.issues ? `${t('bank.tab')} (${bank.issues})` : t('bank.tab') }]} />
-          {money === 'bal' ? <><BalanceTab /><CashTab month={month} owners={owners} /></> : <div id="bank-report" className="flex flex-col gap-3"><BankMailTab r={bank} onDone={load} /></div>}
+          {money === 'bal' ? (
+            <BalanceTab drawer={cash.drawer} holders={cash.ready ? owners.map((o) => ({ id: o.id, name: o.display_name, amount: cash.bal(o.id) })) : []}>
+              {(actions) => <CashTab month={month} owners={owners} onSaved={cash.load} actions={actions} />}
+            </BalanceTab>
+          ) : <div id="bank-report" className="flex flex-col gap-3"><BankMailTab r={bank} onDone={load} /></div>}
         </>
       )}
 

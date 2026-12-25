@@ -746,7 +746,8 @@
     "next": "Next",
     "less": "Show latest 5 only",
     "need_amount": "Enter the total first, then confirm again",
-    "need_holder": "Choose who holds or paid first"
+    "need_holder": "Choose who holds or paid first",
+    "cash_month": "Cash this month"
   },
   "pay": {
     "title": "Payroll",
@@ -1100,7 +1101,7 @@
     "hint": "= capital/loans (incl. opening & adjustments) + POS sales + other income − all expenses, up to the chosen date",
     "as_of": "As of end of",
     "capital": "Capital/loans (net)",
-    "pos": "POS sales",
+    "pos": "Sales",
     "income": "Other income + old-book sales",
     "expense": "Expenses",
     "book": "Book balance",
@@ -1131,7 +1132,13 @@
     "k_adjust": "Adjustment",
     "reserve_tag": "Emergency reserve",
     "reserve": "Shop emergency reserve (already included in the actual total)",
-    "reserve_hint": "On the 20th each month 5,000 moves from SCB Vichai to here. It is an internal transfer, not an expense (total unchanged)"
+    "reserve_hint": "On the 20th each month 5,000 moves from SCB Vichai to here. It is an internal transfer, not an expense (total unchanged)",
+    "where": "Where the money is",
+    "checked_on": "Recorded {{d}}",
+    "never": "Never recorded",
+    "closed_on": "From shift close {{d}}",
+    "held_by": "Cash held by {{n}}",
+    "g_check": "Check real money / adjust"
   },
   "more": {
     "g_people": "People",
