@@ -1123,7 +1123,6 @@
     "close_sub": "Opens by itself after clock-out"
   },
   "bank": {
-    "guess": "From history: category {{c}}",
     "link": "Matches {{v}} ({{d}}) · link",
     "create": "Post as new expense",
     "ignore": "Do not post",
@@ -1163,7 +1162,24 @@
     "adjust": "Adjust to match",
     "adjust_sure": "Confirm {{a}}",
     "adjust_note": "Amount error {{d}}: bank {{b}} · shift closes {{a}}",
-    "twice": "Method fixed twice: corrected amounts were entered and the fix was added too ({{l}}) · enter the amounts the POS printed"
+    "twice": "Method fixed twice: corrected amounts were entered and the fix was added too ({{l}}) · enter the amounts the POS printed",
+    "tip": "Suggestion:",
+    "do_tip": "Apply suggestion",
+    "do_owed": "Close these partner debts",
+    "m_near": "Same amount as the unpaid entry \"{{l}}\", probably the same one. Tap to link",
+    "m_owed": "Equals what the shop owes a partner: {{l}}. Probably the repayment",
+    "m_partner": "Sent to a partner, probably repaying something they paid for. Ask what it was, then fix the name and category after posting",
+    "m_hist": "Paid this payee {{n}} times, category {{c}}. You can post it as a new expense",
+    "m_new": "First time paying this payee. Ask who sent it what it was for",
+    "c_total": "The three methods match the POS bills. The bill total is wrong and should be {{t}}",
+    "c_split": "The bill total matches the POS but the split is wrong. Should be transfer {{q}} · cash {{c}} · card {{k}}",
+    "c_twice": "Should be transfer {{q}} · cash {{c}} · card {{k}}, and let the method fix adjust it",
+    "c_none": "No exact POS match. Check the Handover slip photo or ask this shift",
+    "f_match": "The bank matches the POS transfer bills. The {{a}} difference is in the shift closes (typo or a bill crossing days). Tap \"Checked\" if it belongs to the next day",
+    "f_lost": "Transfer bills {{b}} by {{w}} never reached the bank. Wrong method pressed, or the customer transfer failed. Ask {{w}}; if the money was not received, tap \"Adjust to match\"",
+    "f_extra": "{{a}} more came in than the POS transfer bills. Other money, or a bill pressed as another method. Check the bank statement before adjusting",
+    "f_unknown": "{{a}} less came in than the POS transfer bills, with no exact bill match. Check the bank statement before adjusting",
+    "n_recurring": "Amount copied from last month. May be a duplicate or not updated yet"
   },
   "duty": {
     "add": "Add duty",

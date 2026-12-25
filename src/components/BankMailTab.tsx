@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, fmtMoney, fmtDate, fmtDateTime } from '../lib/db'
-import { closeIssues, inflows, matchTxns, moneyDate, type CloseIn, type CloseIssue, type Inflow, type Led, type Sale, type Tx, type TxResult } from '../lib/bankRecon'
+import { closeIssues, closeTip, flowTip, inflows, matchTxns, missTip, moneyDate, payeeHist, type Bill, type CloseIn, type CloseIssue, type Inflow, type Led, type Sale, type Tx, type TxResult } from '../lib/bankRecon'
 import { CLOSE_SALES_FROM } from '../../supabase/functions/account-sync/logic'
 import { Button, Card, Empty, Field, Msg, Pill, Row, inputCls } from './ui'
 
@@ -15,13 +15,14 @@ export function useBankRecon() {
   const [led, setLed] = useState<Led[]>([])
   const [sales, setSales] = useState<Sale[]>([])
   const [closes, setCloses] = useState<CloseIn[]>([])
+  const [bills, setBills] = useState<Bill[]>([])
   const [okKeys, setOkKeys] = useState<Set<string>>(new Set())
   const [last, setLast] = useState<Last | null>(null)
   const [ready, setReady] = useState(false)
 
   const load = useCallback(async () => {
     const since = new Date(Date.now() - 45 * 864e5).toISOString()
-    const [tx, lg, cl, fx, rk, la] = await Promise.all([
+    const [tx, lg, cl, fx, rk, la, pb] = await Promise.all([
       sb.from('bank_txns').select('*').gte('occurred_at', since).order('occurred_at', { ascending: false }).limit(500),
       sb.from('ledger').select('id,entry_date,paid_on,amount,vendor,description,category,channel,doc_no,reimbursed_at,reimbursed_channel,invoice_to_hp').eq('direction', 'expense').neq('source', 'pos')
         .gte('entry_date', ymd(new Date(Date.now() - 90 * 864e5))).order('entry_date', { ascending: false }).limit(1000),
@@ -29,6 +30,8 @@ export function useBankRecon() {
       sb.from('payment_fixes').select('shift_close_id,amount,recorded_as,actual').gte('created_at', since),
       sb.from('recon_ok').select('key'),
       sb.from('app_settings').select('value').eq('key', 'bank_mail_last').maybeSingle(),
+      // บิล POS ใช้เป็นหลักฐานหาสาเหตุเท่านั้น ไม่นับเป็นยอดขาย
+      sb.from('pos_bills').select('sold_at,pay_kind,received').gte('sold_at', since).order('sold_at', { ascending: false }).limit(1000),
     ])
     const fixes = (fx.data ?? []) as { shift_close_id: string | null; amount: number; recorded_as: string; actual: string }[]
     const cs = ((cl.data ?? []) as unknown as (CloseIn & { profiles?: { display_name: string } | null })[]).map((c) => ({ ...c, who: c.profiles?.display_name ?? '–', fixes: fixes.filter((f) => f.shift_close_id === c.id).map((f) => ({ ...f, amount: Number(f.amount) })) }))
@@ -39,6 +42,7 @@ export function useBankRecon() {
     setSales(cs.filter((c) => c.pay_qr != null).map((c) => ({ at: c.closed_at, amount: Number(c.pay_qr) + fixes.filter((f) => f.shift_close_id === c.id).reduce((n, f) => n + (f.actual === 'qr' ? Number(f.amount) : 0) - (f.recorded_as === 'qr' ? Number(f.amount) : 0), 0) })))
     setOkKeys(new Set(((rk.data ?? []) as { key: string }[]).map((x) => x.key)))
     setLast((la.data as { value: Last } | null)?.value ?? null)
+    setBills(((pb.data ?? []) as { sold_at: string; pay_kind: Bill['kind']; received: number }[]).map((b) => ({ at: b.sold_at, kind: b.pay_kind, amount: Number(b.received) })))
     setReady(true)
   }, [])
   useEffect(() => { load() }, [load])
@@ -52,7 +56,7 @@ export function useBankRecon() {
     const noMail = m.noMail.filter((l) => !okKeys.has(`led:${l.id}`))
     return { ...m, flows, flowBad, closeBad, noMail, issues: m.missing.length + flowBad.length + closeBad.length }
   }, [txs, led, sales, closes, okKeys])
-  return { ...view, led, last, ready, load }
+  return { ...view, led, closes, bills, last, ready, load }
 }
 export type Recon = ReturnType<typeof useBankRecon>
 
@@ -69,13 +73,20 @@ export function BankAlert({ r, onOpen }: { r: Recon; onOpen: () => void }) {
   )
 }
 
+/** กล่องคำแนะนำ: ระบบคิดว่าเกิดจากอะไร + ควรกดอะไร */
+const Tip = ({ children }: { children: ReactNode }) => {
+  const { t } = useTranslation()
+  return <span className="rounded-xl bg-tealbg px-3 py-2 text-xs leading-relaxed text-tealink"><b>{t('bank.tip')}</b> {children}</span>
+}
+
 function MissingRow({ x, led, onDone }: { x: TxResult; led: Led[]; onDone: () => void }) {
   const { t } = useTranslation()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(false)
   const { tx } = x
   const day = ymd(new Date(tx.occurred_at)), total = Number(tx.amount) + Number(tx.fee)
-  const hist = tx.payee ? led.find((l) => l.vendor?.toLowerCase() === tx.payee!.toLowerCase()) : undefined
+  const hist = payeeHist(tx.payee, led)[0]
+  const tip = missTip(x, led)
   const finish = async (status: Tx['status'], ledger_id: string | null) => {
     const { error } = await sb.from('bank_txns').update({ status, ledger_id }).eq('id', tx.id)
     setErr(!!error); setBusy(false); if (!error) onDone()
@@ -86,10 +97,18 @@ function MissingRow({ x, led, onDone }: { x: TxResult; led: Led[]; onDone: () =>
     if (error) { setErr(true); setBusy(false); return }
     await finish('posted', l.id)
   }
+  // โอนคืนหุ้นส่วนที่สำรองจ่าย → ปิดรายการค้างคืน ไม่ลงรายจ่ายซ้ำ
+  const repay = async (ids: string[]) => {
+    setBusy(true)
+    const { data: u } = await sb.auth.getUser()
+    const { error } = await sb.from('ledger').update({ reimbursed_at: tx.occurred_at, reimbursed_by: u.user?.id ?? null, reimbursed_channel: 'transfer' }).in('id', ids).is('reimbursed_at', null)
+    if (error) { setErr(true); setBusy(false); return }
+    await finish('posted', ids[0])
+  }
   const create = async () => {
     setBusy(true)
     const { data, error } = await sb.from('ledger').insert({
-      entry_date: day, paid_on: day, direction: 'expense', amount: total, category: hist?.category ?? 'other', vendor: tx.payee, doc_no: tx.ref_no,
+      entry_date: day, paid_on: day, direction: 'expense', amount: total, category: hist?.category ?? 'other', vendor: hist?.vendor ?? tx.payee, doc_no: tx.ref_no,
       description: t('bank.desc', { a: tx.acct }), source: 'manual', channel: 'transfer', invoice_to_hp: false, needs_check: t('bank.check'),
     }).select('id').single()
     if (error || !data) { setErr(true); setBusy(false); return }
@@ -99,7 +118,8 @@ function MissingRow({ x, led, onDone }: { x: TxResult; led: Led[]; onDone: () =>
     <div className="flex flex-col gap-1.5 rounded-xl bg-field p-3 text-sm">
       <Row><b className="min-w-0">{tx.payee || '–'}</b><b className="shrink-0 tabular-nums">−{fmtMoney(total)}</b></Row>
       <span className="text-xs text-muted">{fmtDateTime(tx.occurred_at)} · {tx.acct}</span>
-      {hist && <span className="text-xs text-ink2">{t('bank.guess', { c: t(`acct.c_${hist.category ?? 'other'}`, { defaultValue: hist.category ?? '' }) })}</span>}
+      <Tip>{t(`bank.m_${tip.k}`, { n: tip.n, l: tip.list, c: tip.cat ? t(`acct.c_${tip.cat}`, { defaultValue: tip.cat }) : '' })}</Tip>
+      {tip.k === 'owed' && <Button small variant="primary" disabled={busy} onClick={() => repay(tip.ids!)}>{t('bank.do_owed')}</Button>}
       {x.near.slice(0, 3).map((l) => <Button key={l.id} small disabled={busy} onClick={() => link(l)}>{t('bank.link', { v: l.vendor || l.description || '–', d: fmtDate(l.entry_date) })}</Button>)}
       {err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
       <div className="grid grid-cols-2 gap-2">
@@ -135,7 +155,7 @@ function Adjust({ f, label, onDone }: { f: Inflow; label: string; onDone: () => 
   return <Button small variant="primary" disabled={busy} onClick={go}>{sure ? t('bank.adjust_sure', { a: amt }) : t('bank.adjust')}</Button>
 }
 
-function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
+function CloseRow({ x, r, onDone }: { x: CloseIssue; r: Recon; onDone: () => void }) {
   const { t } = useTranslation()
   const { c } = x
   const s = (n: number | null) => (n == null ? '' : String(Number(n)))
@@ -143,11 +163,12 @@ function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
   const [err, setErr] = useState(false)
   const total = Number(f ? f.total || 0 : c.bill_total ?? 0)
   const sum = f ? Number(f.qr || 0) + Number(f.cash || 0) + Number(f.card || 0) : 0
-  const save = async () => {
-    if (!f) return
+  const tip = closeTip(x, r.closes, r.bills)
+  const save = async (v = f) => {
+    if (!v) return
     // เก็บค่าเดิมไว้ใน recon_ok ก่อนแก้
     const { error: e1 } = await sb.from('recon_ok').upsert({ key: `close:${c.id}`, note: `${t('bank.was')} ${s(c.bill_total) || '-'} = ${s(c.pay_qr) || '-'} / ${s(c.pay_cash) || '-'} / ${s(c.pay_card) || '-'}` }, { onConflict: 'key' })
-    const { error } = e1 ? { error: e1 } : await sb.from('shift_closes').update({ bill_total: Number(f.total || 0), pay_qr: Number(f.qr || 0), pay_cash: Number(f.cash || 0), pay_card: Number(f.card || 0) }).eq('id', c.id)
+    const { error } = e1 ? { error: e1 } : await sb.from('shift_closes').update({ bill_total: Number(v.total || 0), pay_qr: Number(v.qr || 0), pay_cash: Number(v.cash || 0), pay_card: Number(v.card || 0) }).eq('id', c.id)
     if (error) setErr(true); else onDone()
   }
   return (
@@ -156,6 +177,9 @@ function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
       <span className="text-xs text-muted">{fmtDateTime(c.closed_at)} · {t('bank.close_line', { b: fmtMoney(total), s: x.sum == null ? '–' : fmtMoney(x.sum) })}</span>
       {x.sum != null && <span className="text-xs text-ink2">{t('close.pay_qr')} {fmtMoney(Number(c.pay_qr))} · {t('close.pay_cash')} {fmtMoney(Number(c.pay_cash))} · {t('close.pay_card')} {fmtMoney(Number(c.pay_card))}</span>}
       {x.twice && <span className="text-xs font-semibold text-bad">{t('bank.twice', { l: (c.fixes ?? []).map((y) => `${t(`fix.p_${y.recorded_as}`)} → ${t(`fix.p_${y.actual}`)} ${fmtMoney(y.amount)}`).join(', ') })}</span>}
+      {!f && <Tip>{tip ? t(`bank.c_${tip.k}`, { t: fmtMoney(tip.to.total), q: fmtMoney(tip.to.qr), c: fmtMoney(tip.to.cash), k: fmtMoney(tip.to.card) }) : t('bank.c_none')}</Tip>}
+      {!f && tip && <Button small variant="primary" onClick={() => save({ total: String(tip.to.total), qr: String(tip.to.qr), cash: String(tip.to.cash), card: String(tip.to.card) })}>{t('bank.do_tip')}</Button>}
+      {!f && err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
       {f ? (
         <>
           <Field label={t('close.bill_total')}><input className={inputCls} inputMode="decimal" value={f.total} onChange={(e) => setF({ ...f, total: e.target.value })} /></Field>
@@ -164,9 +188,9 @@ function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
           </div>
           <span className={`text-xs font-semibold ${Math.abs(sum - total) <= 1 ? 'text-ok' : 'text-bad'}`}>{t('bank.close_line', { b: fmtMoney(total), s: fmtMoney(sum) })}</span>
           {err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
-          <div className="grid grid-cols-2 gap-2"><Button small onClick={() => setF(null)}>{t('common.back')}</Button><Button small variant="primary" disabled={Math.abs(sum - total) > 1} onClick={save}>{t('common.save')}</Button></div>
+          <div className="grid grid-cols-2 gap-2"><Button small onClick={() => setF(null)}>{t('common.back')}</Button><Button small variant="primary" disabled={Math.abs(sum - total) > 1} onClick={() => save()}>{t('common.save')}</Button></div>
         </>
-      ) : <div className="grid grid-cols-2 gap-2"><Button small variant="primary" onClick={() => setF({ total: s(c.bill_total), qr: s(c.pay_qr), cash: s(c.pay_cash), card: s(c.pay_card) })}>{t('bank.fix_close')}</Button><Checked k={`close:${c.id}`} onDone={onDone} /></div>}
+      ) : <div className="grid grid-cols-2 gap-2"><Button small variant={tip ? 'ghost' : 'primary'} onClick={() => setF({ total: s(c.bill_total), qr: s(c.pay_qr), cash: s(c.pay_cash), card: s(c.pay_card) })}>{t('bank.fix_close')}</Button><Checked k={`close:${c.id}`} onDone={onDone} /></div>}
     </div>
   )
 }
@@ -190,7 +214,7 @@ export function BankMailTab({ r, onDone }: { r: Recon; onDone: () => void }) {
     await r.load(); setBusy(false)
   }
   const days = (d: [string, string]) => (d[0] >= d[1] ? fmtDate(d[0]) : `${fmtDate(d[0])} – ${fmtDate(d[1])}`)
-  const ledRow = (l: Led) => <span className="min-w-0"><span className="block truncate">{l.vendor || l.description || '–'}</span><span className="text-xs text-muted">{fmtDate(moneyDate(l) ?? l.entry_date)}</span></span>
+  const ledRow = (l: Led) => <span className="min-w-0"><span className="block truncate">{l.vendor || l.description || '–'}</span><span className="text-xs text-muted">{fmtDate(moneyDate(l) ?? l.entry_date)}</span>{l.description?.startsWith('บิลประจำ') && <span className="block text-xs text-warn">{t('bank.n_recurring')}</span>}</span>
   return (
     <>
       <Card>
@@ -216,11 +240,12 @@ export function BankMailTab({ r, onDone }: { r: Recon; onDone: () => void }) {
         {r.flows.length === 0 && <Empty>{t('bank.none')}</Empty>}
         {r.flows.map((f) => {
           const bad = r.flowBad.includes(f)
+          const tip = bad ? flowTip(f, r.bills, r.closes) : null
           return (
             <div key={f.key} className="flex flex-col gap-1 border-t border-line pt-2 text-sm tabular-nums">
               <Row><b>{days(f.days)}</b><b className={bad ? 'text-bad' : 'text-ok'}>{f.diff > 0 ? '+' : ''}{fmtMoney(f.diff)}</b></Row>
               <span className="text-xs text-muted">{t('bank.in_line', { b: fmtMoney(f.bank), a: fmtMoney(f.app) })}</span>
-              {bad && <span className="text-xs text-ink2">{t(f.diff < 0 ? 'bank.in_less' : 'bank.in_more')}</span>}
+              {bad && <Tip>{tip ? t(`bank.f_${tip.k}`, { a: fmtMoney(Math.abs(tip.amount)), b: tip.bills, w: tip.who }) : t(f.diff < 0 ? 'bank.in_less' : 'bank.in_more')}</Tip>}
               {bad && <div className="grid grid-cols-2 gap-2"><Adjust f={f} label={days(f.days)} onDone={done} /><Checked k={f.key} onDone={done} /></div>}
             </div>
           )
@@ -229,7 +254,7 @@ export function BankMailTab({ r, onDone }: { r: Recon; onDone: () => void }) {
 
       <Card>
         <Head title={t('bank.s_close')} n={r.closeBad.length} hint={t('bank.s_close_hint')} />
-        {r.closeBad.map((x) => <CloseRow key={x.c.id} x={x} onDone={done} />)}
+        {r.closeBad.map((x) => <CloseRow key={x.c.id} x={x} r={r} onDone={done} />)}
       </Card>
 
       {r.noMail.length > 0 && (
