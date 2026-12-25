@@ -11,6 +11,8 @@ import { BalanceTab } from '../components/BalanceTab'
 import { BankAlert, BankMailTab, useBankRecon } from '../components/BankMailTab'
 import { loadKegCredit, creditDays, prevMonth, type KegCredit } from '../lib/ownerTodo'
 import { DupGuard, DupesCard, findSimilar, type Similar } from '../components/Dupes'
+import { Group } from '../components/Group'
+import { EntryList } from '../components/EntryList'
 
 interface Entry { id: string; entry_date: string; direction: 'income' | 'expense'; amount: number; vat: number | null; has_tax_invoice: boolean | null; invoice_to_hp?: boolean
   category: string | null; vendor: string | null; description: string | null; source: string; receipt_id: string | null; channel?: 'cash' | 'transfer' | 'owner_cash' | 'card' | 'partner' | null
@@ -1117,7 +1119,13 @@ export default function Accounting() {
   const [owed, setOwed] = useState<Entry[]>([])
   const q = new URLSearchParams(window.location.search)
   const [showNew, setShowNew] = useState(q.get('new') === '1')
-  const [tool, setTool] = useState<'' | 'pos' | 'money' | 'bank'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bank' ? x : x === 'bal' || x === 'cash' || x === 'money' ? 'money' : '' })
+  // ลิงก์เดิม (?tab=, ?export=) พาไปแท็บใหม่ที่ตรงกัน
+  type Tab = 'todo' | 'list' | 'money' | 'report'
+  const x = q.get('tab')
+  const [tab, setTab] = useState<Tab>(q.get('export') === 'prev' || x === 'pos' ? 'report' : x === 'bank' || x === 'bal' || x === 'cash' || x === 'money' ? 'money' : x === 'list' ? 'list' : 'todo')
+  const [money, setMoney] = useState<'bal' | 'bank'>(x === 'bank' ? 'bank' : 'bal')
+  const [dups, setDups] = useState(0)
+  const [loaded, setLoaded] = useState(false)
   const [credit, setCredit] = useState<KegCredit | null>(null)
   const bank = useBankRecon()
   useEffect(() => { loadKegCredit().then(setCredit) }, [])
@@ -1125,7 +1133,6 @@ export default function Accounting() {
   const [owners, setOwners] = useState<Member[]>([])
   const [lines, setLines] = useState<LineRow[]>([])
   const [open, setOpen] = useState<string | null>(null)
-  const [showAll, setShowAll] = useState(false)
   // ประวัติการแก้ (0032) · ยังไม่ได้รัน migration → ready=false ใช้หน้าแก้แบบเดิม
   const [hist, setHist] = useState<Hist[]>([])
   const [cancelled, setCancelled] = useState<Hist[]>([])
@@ -1167,6 +1174,7 @@ export default function Accounting() {
     setCancelled((cx.data as Hist[]) ?? [])
     setHist(hs.flatMap((r) => (r.data as Hist[]) ?? []).sort((x, y) => y.created_at.localeCompare(x.created_at)))
     setLines([...new Map(res.flatMap((r) => (r.data as LineRow[]) ?? []).map((l) => [l.id, l])).values()])
+    setLoaded(true)
   }, [month])
   useEffect(() => { load() }, [load])
   // สรุปเดือน: คิดแบบเดียวกับแดชบอร์ด (ยอดขาย POS + ยอดชั่วคราวจากใบปิดกะ + ยอดขายบัญชีเก่า + รายรับอื่น)
@@ -1189,73 +1197,89 @@ export default function Accounting() {
   const ownerName = (id: string | null | undefined) => owners.find((o) => o.id === id)?.display_name ?? ''
   const [showExport, setShowExport] = useState(exportPrev)
   const waiting = pending.length + unpaid.length
-  const shown = showAll ? entries : entries.slice(0, 30)
+  const todo = waiting + owed.length + bank.issues + dups
+  const totalOf = (xs: { amount?: number | null }[]) => fmtMoney(xs.reduce((n, e) => n + Number(e.amount ?? 0), 0))
+  const openBank = () => { setMoney('bank'); setTab('money'); window.scrollTo({ top: 0 }) }
 
   return (
-    <Page title={t('acct.title')} right={<input type="month" aria-label={t('acct.month')} className="h-11 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
-      <div className="grid grid-cols-3 gap-2">
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.income')}</span><b>{fmtMoney(income)}</b>{sum && <span className="text-[11px] text-muted">{t('acct.inc_split', { s: fmtMoney(sum.sales), o: fmtMoney(sum.otherInc) })}</span>}</Card>
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.expense')}</span><b>{fmtMoney(expense)}</b></Card>
-        <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.net')}</span><b className={income - expense >= 0 ? 'text-ok' : 'text-bad'}>{fmtMoney(income - expense)}</b></Card>
+    <Page title={t('acct.title')} right={tab === 'todo' ? undefined : <input type="month" aria-label={t('acct.month')} className="h-11 rounded-lg border border-line bg-white px-2 text-sm" value={month} onChange={(e) => setMonth(e.target.value)} />}>
+      <Seg label={t('acct.mode')} value={tab} onChange={setTab} options={[
+        { value: 'todo', label: todo ? `${t('acct.tab_todo')} (${todo})` : t('acct.tab_todo') }, { value: 'list', label: t('acct.tab_list') },
+        { value: 'money', label: t('acct.tab_money') }, { value: 'report', label: t('acct.tab_report') }]} />
+
+      {showNew && <><Button onClick={() => setShowNew(false)}>{t('acct.new_close')}</Button><NewEntry owners={owners} onDone={load} initialBill={q.get('bill')} /></>}
+
+      {/* ต้องทำ: ซ่อนแทนการถอดออก ค่าที่กรอกค้างไว้จะไม่หายเมื่อสลับแท็บ */}
+      <div hidden={tab !== 'todo'} className="flex flex-col gap-3">
+        <BankAlert r={bank} onOpen={openBank} />
+        {pending.length > 0 && (
+          <Group title={t('acct.g_receipts')} n={pending.length}>
+            {pending.map((r) => <ReceiptReview key={r.id + (r.ocr?.ai ? ':ai' : '')} r={r} owners={owners} onDone={load} />)}
+          </Group>
+        )}
+        {unpaid.length > 0 && (
+          <Group title={t('acct.g_unpaid')} n={unpaid.length} total={totalOf(unpaid)} initial={q.get('due') === '1'}>
+            {unpaid.map((e) => <UnpaidRow key={e.id} e={e} owners={owners} credit={credit} onDone={load} />)}
+          </Group>
+        )}
+        {owed.length > 0 && (
+          <Group title={t('acct.owed')} n={owed.length} total={totalOf(owed)} tone="warn">
+            {owed.map((e) => <OwedRow key={e.id} e={e} owners={owners} onDone={load} />)}
+          </Group>
+        )}
+        <DupesCard onDone={load} onCount={setDups} initial={q.get('dupes') === '1'} />
+        {loaded && bank.ready && !todo && <Card><Empty>{t('acct.all_clear')}</Empty></Card>}
       </div>
 
-      <Button variant="primary" onClick={() => setShowNew(!showNew)} aria-expanded={showNew}>{showNew ? t('acct.new_close') : `+ ${t('acct.new_title')}`}</Button>
-      {showNew && <NewEntry owners={owners} onDone={load} initialBill={q.get('bill')} />}
-
-      <DupesCard onDone={load} />
-      {tool !== 'bank' && <BankAlert r={bank} onOpen={() => { setTool('bank'); setTimeout(() => document.getElementById('bank-report')?.scrollIntoView({ behavior: 'smooth' }), 80) }} />}
-
-      <Card>
-        <span className="text-[15px] font-semibold">{t('acct.waiting', { n: waiting })}</span>
-        {waiting === 0 && <Empty>{t('acct.no_pending')}</Empty>}
-        {pending.map((r) => <ReceiptReview key={r.id + (r.ocr?.ai ? ':ai' : '')} r={r} owners={owners} onDone={load} />)}
-        {unpaid.map((e) => <UnpaidRow key={e.id} e={e} owners={owners} credit={credit} onDone={load} />)}
-      </Card>
-
-      {owed.length > 0 && (
-        <Card tone="warn">
-          <Row><span className="text-[15px] font-bold text-amberink">{t('acct.owed')}</span><b className="text-amberink">{fmtMoney(owed.reduce((s, e) => s + e.amount, 0))}</b></Row>
-          {owed.map((e) => <OwedRow key={e.id} e={e} owners={owners} onDone={load} />)}
-        </Card>
-      )}
-
-      <Card>
-        <span className="text-[15px] font-semibold">{t('acct.entries')}</span>
-        {entries.length === 0 && <Empty>{t('common.none')}</Empty>}
-        {shown.map((e) => {
+      {tab === 'list' && (
+        <>
+          <div className="grid grid-cols-3 gap-2">
+            <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.income')}</span><b>{fmtMoney(income)}</b>{sum && <span className="text-[11px] text-muted">{t('acct.inc_split', { s: fmtMoney(sum.sales), o: fmtMoney(sum.otherInc) })}</span>}</Card>
+            <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.expense')}</span><b>{fmtMoney(expense)}</b></Card>
+            <Card className="!gap-0 !p-3"><span className="text-xs text-muted">{t('acct.net')}</span><b className={income - expense >= 0 ? 'text-ok' : 'text-bad'}>{fmtMoney(income - expense)}</b></Card>
+          </div>
+          <EntryList entries={entries} month={month} cats={CATS} render={(e) => {
           const ls = linesOf(e)
           return (
             <div key={e.id} className="flex flex-col gap-1.5 border-b border-line pb-2 last:border-0">
               <button type="button" className="flex min-h-11 w-full items-center justify-between gap-2 text-left" aria-expanded={open === e.id} onClick={() => setOpen(open === e.id ? null : e.id)}>
                 <span className="flex min-w-0 flex-col">
                   <span className="truncate">{e.vendor || e.description || t(`acct.c_${e.category ?? 'other'}`)}{e.doc_no ? ` · #${e.doc_no}` : ''}</span>
-                  <span className="text-xs text-muted">{fmtDate(e.entry_date)} · {t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${needsWho(e.channel) ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.paid_on && e.paid_on !== e.entry_date ? ` · ${t('acct.paid_on_short', { d: fmtDate(e.paid_on) })}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
+                  <span className="text-xs text-muted">{t(`acct.c_${e.category ?? 'other'}`)} · {t(`acct.s_${e.source}`)}{e.channel ? ` · ${t(`acct.ch_${e.channel}`)}${needsWho(e.channel) ? ` (${ownerName(e.holder_id)})` : ''}` : ''}{e.entity ? ` · ${t(`acct.ent_${e.entity}`)}` : e.direction === 'expense' && e.source !== 'pos' ? ` · ${t(e.invoice_to_hp ? 'acct.ent_hp' : 'acct.ent_iew')}` : ''}{e.paid_on && e.paid_on !== e.entry_date ? ` · ${t('acct.paid_on_short', { d: fmtDate(e.paid_on) })}` : ''}{e.needs_check ? ` · ⚠ ${t('acct.needs_check')}` : ''}{ls.length ? ` · ${t('lines.n_items', { n: ls.length })}` : ''}</span>
                 </span>
                 <span className={`shrink-0 ${e.direction === 'income' ? 'text-ok' : ''}`}>{e.direction === 'income' ? '+' : '−'}{fmtMoney(e.amount)}</span>
               </button>
               {open === e.id && <EntryDetail e={e} lines={ls} owners={owners} ready={ready} hist={hist.filter((h) => h.ledger_id === e.id)} reported={reported} onSaved={load} />}
             </div>
           )
-        })}
-        {!showAll && entries.length > 30 && <Button onClick={() => setShowAll(true)}>{t('acct.show_all', { n: entries.length })}</Button>}
-      </Card>
+          }} />
+          <CancelledCard list={cancelled} owners={owners} onDone={load} />
+        </>
+      )}
 
-      <CancelledCard list={cancelled} owners={owners} onDone={load} />
+      {tab === 'money' && (
+        <>
+          <Seg label={t('acct.tab_money')} value={money} onChange={setMoney} options={[{ value: 'bal', label: t('acct.m_balance') }, { value: 'bank', label: bank.issues ? `${t('bank.tab')} (${bank.issues})` : t('bank.tab') }]} />
+          {money === 'bal' ? <><BalanceTab /><CashTab month={month} owners={owners} /></> : <div id="bank-report" className="flex flex-col gap-3"><BankMailTab r={bank} onDone={load} /></div>}
+        </>
+      )}
 
-      <details className="rounded-[18px] bg-white px-4 py-3 shadow-[0_1px_0_var(--color-line)]" open={!!tool || showExport}>
-        <summary className="min-h-9 cursor-pointer text-[15px] font-semibold">{t('acct.tools')}</summary>
-        <div className="flex flex-col gap-3 pt-2">
-          <Seg label={t('acct.tools')} value={tool || 'none'} onChange={(v) => setTool(v === 'none' ? '' : v)} options={[
-            { value: 'pos', label: t('acct.pos') }, { value: 'money', label: t('acct.money') }, { value: 'bank', label: t('bank.tab') }, { value: 'none', label: '–' }]} />
-          <InboxPanel onDone={load} />
-          <div className="flex gap-2"><Button small variant="primary" onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button></div>
+      {tab === 'report' && (
+        <>
+          <Button variant="primary" aria-expanded={showExport} onClick={() => setShowExport(!showExport)}>{t('acct.export_acc')}</Button>
           {showExport && <ExportPanel month={exportPrev ? prevMonth() : month} owners={owners} onClose={() => setShowExport(false)} />}
-        </div>
-      </details>
-      {tool === 'money' && <><BalanceTab /><CashTab month={month} owners={owners} /></>}
-      {tool === 'pos' && <PosTab month={month} />}
-      {tool === 'bank' && <div id="bank-report" className="flex scroll-mt-4 flex-col gap-3"><BankMailTab r={bank} onDone={load} /></div>}
-      <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
+          <InboxPanel onDone={load} />
+          <Group title={t('acct.pos_old')} initial={x === 'pos'}><PosTab month={month} /></Group>
+          <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
+        </>
+      )}
+
+      {!showNew && (
+        <>
+          <div className="h-12" />
+          <Button variant="primary" className="fixed bottom-[calc(5rem+env(safe-area-inset-bottom)+var(--badge-h,0px))] right-[max(1rem,calc(50%-13rem))] z-10 !rounded-full shadow-lg" onClick={() => { setShowNew(true); window.scrollTo({ top: 0 }) }}>+ {t('acct.new_title')}</Button>
+        </>
+      )}
     </Page>
   )
 }

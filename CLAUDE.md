@@ -29,7 +29,7 @@
 - บิลประจำ `create_recurring_bills()` 06:10 คัดลอกยอดครั้งก่อน จับจากชื่อผู้ขาย (ค่าเน็ตต้องชื่อ "Advanced MPay")
 
 ## ไฟล์สำคัญ
-- บัญชี: src/pages/Accounting.tsx · ตรวจธนาคาร + คำแนะนำ: src/lib/bankRecon.ts (ฟังก์ชันล้วน: matchTxns, inflows, closeIssues, flowTip, closeTip, missTip) + src/components/BankMailTab.tsx
+- บัญชี: src/pages/Accounting.tsx (4 แท็บ ต้องทำ/รายการ/เงิน/รายงาน · components/Group.tsx, EntryList.tsx) · ตรวจธนาคาร + คำแนะนำ: src/lib/bankRecon.ts (ฟังก์ชันล้วน: matchTxns, inflows, closeIssues, flowTip, closeTip, missTip) + src/components/BankMailTab.tsx
 - ปิดกะ: src/pages/ShiftClose.tsx · หน้าเจ้าของ: OwnerHome + lib/ownerTodo.ts · หน้าที่ประจำ: lib/duties.ts
 - ยอดขาย/ชีท: supabase/functions/account-sync/logic.ts (closeDayRows, CLOSE_SALES_FROM)
 
@@ -40,6 +40,7 @@
 - ก่อน push: `npx tsc --noEmit` + `npx vite build` · ตรวจ key ภาษาให้ครบ 3 ไฟล์
 
 ## สถานะ (25 ธ.ค. 2569)
+- หน้าบัญชีจัดใหม่เป็น 4 แท็บ: หัวข้อพับได้ในต้องทำ, ตัวกรอง+ค้นหา+จัดกลุ่มตามวันในรายการ, ปุ่มลอย + ลงรายจ่าย · ลิงก์เดิม (?tab= ?due= ?dupes= ?export= ?new=) ใช้ได้ · ทดสอบกับข้อมูลจำลองแล้ว รอบอสลองบนมือถือ
 - ใช้งานแล้ว: แก้/ยกเลิก/กู้คืนรายการบัญชีในแอป · รายงาน "ตรวจกับธนาคาร" พร้อมคำแนะนำสาเหตุ + ปุ่มแก้ตามที่แนะนำ
 - แก้ข้อมูลแล้ว: เทียบเมลธนาคาร 17–24 ธ.ค. (ลงรายจ่ายที่ขาด 5 รายการ, ปรับยอด +692.05 และ −400), ใบปิดกะ JC 18 และ 23 ธ.ค., ยกเลิก West Coast IPA 800 และค่าเน็ต 1,052.74 ที่ซ้ำ
 - bank-mail ทำงานแล้ว (ทดสอบจริง 25 ธ.ค. 12:29: อ่าน 9 ฉบับ ตรงกับที่ลงไว้ทั้ง 9 ไม่มีเมลส่วนตัวปน) · บอสสั่ง: บันทึกลง bank_txns สำเร็จแล้วย้ายเมลฉบับนั้นไปถังขยะ Gmail (UID MOVE ทีละฉบับ · อ่านไม่ออก/ส่วนตัว/บันทึกล้ม = ไม่แตะ) · ผลล่าสุดดู app_settings.bank_mail_last · รอบอัตโนมัติแรก 26 ธ.ค. 04:00 ยังไม่ได้เช็ค

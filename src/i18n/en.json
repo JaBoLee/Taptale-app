@@ -725,7 +725,21 @@
     "money": "Money (balances + cash)",
     "due_on": "Due {{d}}",
     "amount_paid": "Amount actually paid",
-    "receipt_photo_n": "Receipt photo {{n}}"
+    "receipt_photo_n": "Receipt photo {{n}}",
+    "tab_todo": "To do",
+    "tab_list": "Entries",
+    "tab_money": "Money",
+    "tab_report": "Reports",
+    "g_receipts": "Receipts to review",
+    "g_unpaid": "Unpaid expenses",
+    "all_clear": "Nothing pending ✓",
+    "f_all": "All",
+    "f_cat": "All categories",
+    "f_ent": "Partnership + Iew",
+    "search": "Search vendor, number or amount",
+    "f_hit": "{{n}} found",
+    "m_balance": "Balances",
+    "pos_old": "Account sheet and old POS data"
   },
   "pay": {
     "title": "Payroll",

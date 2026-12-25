@@ -81,7 +81,7 @@ export function Seg<T extends string>({ value, options, onChange, label }: { val
     <div role="group" aria-label={label} className="flex flex-wrap gap-1 rounded-[14px] bg-sand p-1">
       {options.map((o) => (
         <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}
-          className={`min-h-10 flex-1 rounded-[11px] px-2 text-sm font-semibold ${value === o.value ? 'bg-ink text-white' : 'text-muted'}`}>
+          className={`min-h-11 flex-1 rounded-[11px] px-2 text-sm font-semibold ${value === o.value ? 'bg-ink text-white' : 'text-muted'}`}>
           {o.label}
         </button>
       ))}

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, addDays, fmtDate, fmtMoney } from '../lib/db'
-import { Button, Card, Msg, Row } from './ui'
+import { Button, Msg, Row } from './ui'
+import { Group } from './Group'
 
 export interface Similar { id: string; entry_date: string; paid_on: string | null; amount: number; vendor: string | null; description: string | null; source: string; channel: string | null }
 const COLS = 'id, entry_date, paid_on, amount, vendor, description, source, channel'
@@ -35,7 +36,7 @@ export function DupGuard({ list, onCancel, onConfirm, busy }: { list: Similar[];
 }
 
 /** บัญชี: คู่รายจ่ายที่อาจซ้ำ (60 วัน) → "คนละรายการ" (ไม่ถามอีก) หรือ "ซ้ำ" (ลบอันที่ลงทีหลัง) */
-export function DupesCard({ onDone }: { onDone: () => void }) {
+export function DupesCard({ onDone, onCount, initial }: { onDone: () => void; onCount?: (n: number) => void; initial?: boolean }) {
   const { t } = useTranslation()
   const [pairs, setPairs] = useState<[Similar, Similar][]>([])
   const [sure, setSure] = useState<string | null>(null)
@@ -50,6 +51,7 @@ export function DupesCard({ onDone }: { onDone: () => void }) {
     setPairs(ps.filter((p) => by.has(p.a) && by.has(p.b)).map((p) => [by.get(p.a)!, by.get(p.b)!]))
   }, [])
   useEffect(() => { load() }, [load])
+  useEffect(() => { onCount?.(pairs.length) }, [pairs.length, onCount])
   if (!pairs.length) return null
   const notDup = async (a: Similar, b: Similar) => {
     const { error } = await sb.from('dup_ok').insert({ a: a.id, b: b.id })
@@ -66,8 +68,7 @@ export function DupesCard({ onDone }: { onDone: () => void }) {
     load(); onDone()
   }
   return (
-    <Card tone="bad">
-      <span className="text-[15px] font-bold text-bad">{t('dup.card_title', { n: pairs.length })}</span>
+    <Group tone="bad" title={t('dup.card_title', { n: pairs.length })} initial={initial}>
       <span className="text-xs text-ink2">{t('dup.card_hint')}</span>
       <Msg msg={msg} />
       {pairs.map(([a, b]) => (
@@ -81,6 +82,6 @@ export function DupesCard({ onDone }: { onDone: () => void }) {
           ))}
         </div>
       ))}
-    </Card>
+    </Group>
   )
 }
