@@ -1,7 +1,7 @@
-// Edge Function: อ่านอีเมลแจ้งเตือน K PLUS จากกล่องเมลร้าน → bank_txns (รอเทียบกับบัญชี ไม่ลงบัญชีเอง)
+// Edge Function: อ่านอีเมลแจ้งเตือน K PLUS ที่ร้านส่งต่อมา → bank_txns (รอเทียบกับบัญชี ไม่ลงบัญชีเอง)
 // เรียกโดย cron ทุกวัน 04:00 ไทย (run_bank_mail) หรือเจ้าของกดในแอป
-// secrets: SHOP_MAIL_USER (อีเมลร้าน), SHOP_MAIL_APP_PASSWORD (รหัสผ่านสำหรับแอปของ Google 16 ตัว)
-// เข้าถึงกล่องเมลร้านเท่านั้น · อ่านอย่างเดียว · บัญชีที่ไม่อยู่ใน money_accounts ทิ้งทันที ไม่บันทึก
+// secrets: SHOP_MAIL_USER (กล่องที่รับเมลส่งต่อ = mathfirststep), SHOP_MAIL_APP_PASSWORD (รหัสผ่านสำหรับแอปของ Google 16 ตัว)
+// ขอเฉพาะเมลที่ส่งถึง SHOP (อีเมลร้าน) · เมลธนาคารส่วนตัวในกล่องเดียวกันไม่ถูกดึง · อ่านอย่างเดียว · บัญชีที่ไม่อยู่ใน money_accounts ทิ้งทันที ไม่บันทึก
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { acctKeys, readBank } from './logic.ts'
 
@@ -13,6 +13,7 @@ const cors = {
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } })
 /** ก่อนหน้านี้กระทบยอดกับ statement ไปแล้ว (10 ธ.ค.) */
 const START = '2026-12-10'
+const SHOP = 'chancharoen636@gmail.com'
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
@@ -50,7 +51,7 @@ Deno.serve(async (req) => {
     const back = last?.[0] ? new Date(Date.parse(last[0].occurred_at) - 5 * 864e5).toISOString().slice(0, 10) : START
     const since = !ok || back < START ? START : back
     conn = await Deno.connectTls({ hostname: 'imap.gmail.com', port: 993 })
-    const r = await readBank(conn, user, pass, since, keys)
+    const r = await readBank(conn, user, pass, SHOP, since, keys)
     const { data: have } = await sb.from('bank_txns').select('ref_no').in('ref_no', r.txns.map((t) => t.ref_no!))
     const known = new Set((have ?? []).map((x) => x.ref_no))
     const fresh = [...new Map(r.txns.filter((t) => !known.has(t.ref_no)).map((t) => [t.ref_no, t])).values()]

@@ -95,21 +95,28 @@ const q = (s: string) => `"${s.replace(/[\\"]/g, '\\$&')}"`
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const imapDate = (d: string) => { const [y, m, x] = d.split('-').map(Number); return `${x}-${MON[m - 1]}-${y}` }
 
-/** อ่านเมล K PLUS ตั้งแต่วันที่ since · เปิดกล่องแบบ EXAMINE + BODY.PEEK จึงไม่เปลี่ยนสถานะเมล */
-export async function readBank(w: Wire, user: string, pass: string, since: string, keys: Record<string, string>) {
+/** หัวจดหมาย To ต้องเป็นอีเมลร้าน (เมลที่ร้านส่งต่อยังคง To เดิม) */
+export function sentTo(raw: string, shop: string) {
+  const head = raw.slice(0, Math.max(0, raw.search(/\r?\n\r?\n/))).replace(/\r?\n[ \t]+/g, ' ')
+  return (head.match(/^To:.*$/gim) ?? []).some((l) => l.toLowerCase().includes(shop.toLowerCase()))
+}
+
+/** อ่านเมล K PLUS ที่ส่งถึงอีเมลร้านเท่านั้น (shop) ตั้งแต่วันที่ since · เปิดกล่องแบบ EXAMINE + BODY.PEEK จึงไม่เปลี่ยนสถานะเมล */
+export async function readBank(w: Wire, user: string, pass: string, shop: string, since: string, keys: Record<string, string>) {
   const im = new Imap(w)
   await im.greet()
   try { await im.cmd(`LOGIN ${q(user)} ${q(pass)}`) } catch (e) { throw new Error(String(e).includes('imap_no') ? 'login_failed' : String(e)) }
   const all = (await im.cmd('LIST "" "*"')).find((r) => /\\All\b/i.test(r.text))
   const box = all?.text.match(/("(?:[^"\\]|\\.)*"|\S+)$/)?.[1] ?? 'INBOX'
   await im.cmd(`EXAMINE ${box}`)
-  const search = async (from: string) => (await im.cmd(`UID SEARCH FROM ${q(from)} SINCE ${imapDate(since)}`)).flatMap((r) => (/^\* SEARCH/i.test(r.text) ? r.text.slice(8).trim().split(/\s+/).filter(Boolean) : []))
+  const search = async (from: string) => (await im.cmd(`UID SEARCH FROM ${q(from)} TO ${q(shop)} SINCE ${imapDate(since)}`)).flatMap((r) => (/^\* SEARCH/i.test(r.text) ? r.text.slice(8).trim().split(/\s+/).filter(Boolean) : []))
   const uids = (await search('kplus@kasikornbank.com')).slice(-400)
   const scb = (await search('scb.co.th')).length
   const txns: ParsedTxn[] = []; let other = 0, unread = 0
   for (let i = 0; i < uids.length; i += 20) {
     for (const r of await im.cmd(`UID FETCH ${uids.slice(i, i + 20).join(',')} (UID BODY.PEEK[])`)) {
       if (!r.lit.length) continue
+      if (!sentTo(r.lit[0], shop)) { other++; continue } // เมลส่วนตัว: ไม่อ่านต่อ
       const t = parseKplus(mimeText(r.lit[0]), keys)
       if (t === 'other') other++; else if (t) txns.push(t); else unread++
     }

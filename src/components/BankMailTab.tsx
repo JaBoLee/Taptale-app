@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { sb, ymd, fmtMoney, fmtDate, fmtDateTime } from '../lib/db'
-import { closeIssues, inflows, matchTxns, moneyDate, type CloseIn, type CloseIssue, type Led, type Sale, type Tx, type TxResult } from '../lib/bankRecon'
+import { closeIssues, inflows, matchTxns, moneyDate, type CloseIn, type CloseIssue, type Inflow, type Led, type Sale, type Tx, type TxResult } from '../lib/bankRecon'
 import { CLOSE_SALES_FROM } from '../../supabase/functions/account-sync/logic'
 import { Button, Card, Empty, Field, Msg, Pill, Row, inputCls } from './ui'
 
@@ -31,7 +31,7 @@ export function useBankRecon() {
       sb.from('app_settings').select('value').eq('key', 'bank_mail_last').maybeSingle(),
     ])
     const fixes = (fx.data ?? []) as { shift_close_id: string | null; amount: number; recorded_as: string; actual: string }[]
-    const cs = ((cl.data ?? []) as unknown as (CloseIn & { profiles?: { display_name: string } | null })[]).map((c) => ({ ...c, who: c.profiles?.display_name ?? '–' }))
+    const cs = ((cl.data ?? []) as unknown as (CloseIn & { profiles?: { display_name: string } | null })[]).map((c) => ({ ...c, who: c.profiles?.display_name ?? '–', fixes: fixes.filter((f) => f.shift_close_id === c.id).map((f) => ({ ...f, amount: Number(f.amount) })) }))
     setTxs((tx.data ?? []) as Tx[])
     setLed(((lg.data ?? []) as Led[]).map((l) => ({ ...l, amount: Number(l.amount) })))
     setCloses(cs)
@@ -117,28 +117,48 @@ function Checked({ k, onDone }: { k: string; onDone: () => void }) {
   return <Button small disabled={busy} onClick={async () => { setBusy(true); await sb.from('recon_ok').upsert({ key: k }, { onConflict: 'key' }); setBusy(false); onDone() }}>{t('acct.mark_checked')}</Button>
 }
 
+/** ปรับยอดคงเหลือตามบัญชีให้เท่าธนาคาร + บันทึกว่ายอดผิดพลาด (กดสองครั้งกันพลาด) */
+function Adjust({ f, label, onDone }: { f: Inflow; label: string; onDone: () => void }) {
+  const { t } = useTranslation()
+  const [sure, setSure] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const amt = `${f.diff > 0 ? '+' : ''}${fmtMoney(f.diff)}`
+  const go = async () => {
+    if (!sure) { setSure(true); return }
+    setBusy(true)
+    const note = t('bank.adjust_note', { d: label, b: fmtMoney(f.bank), a: fmtMoney(f.app) })
+    // ลงคีย์ก่อน (insert) → กดพร้อมกันสองคนไม่ปรับซ้ำ
+    const { error } = await sb.from('recon_ok').insert({ key: f.key, note: `${note} · ${amt}` })
+    if (!error) { const { error: e2 } = await sb.from('capital_moves').insert({ move_date: f.days[1], kind: 'adjust', amount: f.diff, note }); if (e2) await sb.from('recon_ok').delete().eq('key', f.key) }
+    setBusy(false); setSure(false); onDone()
+  }
+  return <Button small variant="primary" disabled={busy} onClick={go}>{sure ? t('bank.adjust_sure', { a: amt }) : t('bank.adjust')}</Button>
+}
+
 function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
   const { t } = useTranslation()
   const { c } = x
   const s = (n: number | null) => (n == null ? '' : String(Number(n)))
-  const [f, setF] = useState<{ qr: string; cash: string; card: string } | null>(null)
+  const [f, setF] = useState<{ total: string; qr: string; cash: string; card: string } | null>(null)
   const [err, setErr] = useState(false)
-  const total = Number(c.bill_total ?? 0)
+  const total = Number(f ? f.total || 0 : c.bill_total ?? 0)
   const sum = f ? Number(f.qr || 0) + Number(f.cash || 0) + Number(f.card || 0) : 0
   const save = async () => {
     if (!f) return
     // เก็บค่าเดิมไว้ใน recon_ok ก่อนแก้
-    const { error: e1 } = await sb.from('recon_ok').upsert({ key: `close:${c.id}`, note: `${t('bank.was')} ${s(c.pay_qr) || '-'} / ${s(c.pay_cash) || '-'} / ${s(c.pay_card) || '-'}` }, { onConflict: 'key' })
-    const { error } = e1 ? { error: e1 } : await sb.from('shift_closes').update({ pay_qr: Number(f.qr || 0), pay_cash: Number(f.cash || 0), pay_card: Number(f.card || 0) }).eq('id', c.id)
+    const { error: e1 } = await sb.from('recon_ok').upsert({ key: `close:${c.id}`, note: `${t('bank.was')} ${s(c.bill_total) || '-'} = ${s(c.pay_qr) || '-'} / ${s(c.pay_cash) || '-'} / ${s(c.pay_card) || '-'}` }, { onConflict: 'key' })
+    const { error } = e1 ? { error: e1 } : await sb.from('shift_closes').update({ bill_total: Number(f.total || 0), pay_qr: Number(f.qr || 0), pay_cash: Number(f.cash || 0), pay_card: Number(f.card || 0) }).eq('id', c.id)
     if (error) setErr(true); else onDone()
   }
   return (
     <div className="flex flex-col gap-1.5 rounded-xl bg-field p-3 text-sm">
-      <Row><b>{c.who} · {t('clock.shift')} {c.shift_code ?? '–'}</b><b className="tabular-nums text-bad">{x.sum == null ? t('bank.no_split') : `${x.diff > 0 ? '+' : ''}${fmtMoney(x.diff)}`}</b></Row>
+      <Row><b>{c.who} · {t('clock.shift')} {c.shift_code ?? '–'}</b><b className="tabular-nums text-bad">{x.twice ? '' : x.sum == null ? t('bank.no_split') : `${x.diff > 0 ? '+' : ''}${fmtMoney(x.diff)}`}</b></Row>
       <span className="text-xs text-muted">{fmtDateTime(c.closed_at)} · {t('bank.close_line', { b: fmtMoney(total), s: x.sum == null ? '–' : fmtMoney(x.sum) })}</span>
       {x.sum != null && <span className="text-xs text-ink2">{t('close.pay_qr')} {fmtMoney(Number(c.pay_qr))} · {t('close.pay_cash')} {fmtMoney(Number(c.pay_cash))} · {t('close.pay_card')} {fmtMoney(Number(c.pay_card))}</span>}
+      {x.twice && <span className="text-xs font-semibold text-bad">{t('bank.twice', { l: (c.fixes ?? []).map((y) => `${t(`fix.p_${y.recorded_as}`)} → ${t(`fix.p_${y.actual}`)} ${fmtMoney(y.amount)}`).join(', ') })}</span>}
       {f ? (
         <>
+          <Field label={t('close.bill_total')}><input className={inputCls} inputMode="decimal" value={f.total} onChange={(e) => setF({ ...f, total: e.target.value })} /></Field>
           <div className="grid grid-cols-3 gap-2">
             {(['qr', 'cash', 'card'] as const).map((k) => <Field key={k} label={t(`close.pay_${k}`)}><input className={inputCls} inputMode="decimal" value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></Field>)}
           </div>
@@ -146,7 +166,7 @@ function CloseRow({ x, onDone }: { x: CloseIssue; onDone: () => void }) {
           {err && <Msg msg={{ ok: false, text: t('common.save_failed') }} />}
           <div className="grid grid-cols-2 gap-2"><Button small onClick={() => setF(null)}>{t('common.back')}</Button><Button small variant="primary" disabled={Math.abs(sum - total) > 1} onClick={save}>{t('common.save')}</Button></div>
         </>
-      ) : <div className="grid grid-cols-2 gap-2"><Button small variant="primary" onClick={() => setF({ qr: s(c.pay_qr), cash: s(c.pay_cash), card: s(c.pay_card) })}>{t('bank.fix_close')}</Button><Checked k={`close:${c.id}`} onDone={onDone} /></div>}
+      ) : <div className="grid grid-cols-2 gap-2"><Button small variant="primary" onClick={() => setF({ total: s(c.bill_total), qr: s(c.pay_qr), cash: s(c.pay_cash), card: s(c.pay_card) })}>{t('bank.fix_close')}</Button><Checked k={`close:${c.id}`} onDone={onDone} /></div>}
     </div>
   )
 }
@@ -201,7 +221,7 @@ export function BankMailTab({ r, onDone }: { r: Recon; onDone: () => void }) {
               <Row><b>{days(f.days)}</b><b className={bad ? 'text-bad' : 'text-ok'}>{f.diff > 0 ? '+' : ''}{fmtMoney(f.diff)}</b></Row>
               <span className="text-xs text-muted">{t('bank.in_line', { b: fmtMoney(f.bank), a: fmtMoney(f.app) })}</span>
               {bad && <span className="text-xs text-ink2">{t(f.diff < 0 ? 'bank.in_less' : 'bank.in_more')}</span>}
-              {bad && <div><Checked k={f.key} onDone={done} /></div>}
+              {bad && <div className="grid grid-cols-2 gap-2"><Adjust f={f} label={days(f.days)} onDone={done} /><Checked k={f.key} onDone={done} /></div>}
             </div>
           )
         })}

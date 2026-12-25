@@ -1,7 +1,7 @@
 /** เทียบเงินในบัญชีธนาคาร (จากอีเมล K PLUS) กับที่ลงในแอป — ฟังก์ชันล้วน ไม่เรียกฐานข้อมูล */
 export interface Tx { id: string; ref_no: string | null; acct: string; occurred_at: string; amount: number; fee: number; payee: string | null; balance_after: number | null; status: 'new' | 'posted' | 'ignored'; ledger_id: string | null }
 export interface Led { id: string; entry_date: string; paid_on: string | null; amount: number; vendor: string | null; description: string | null; category: string | null; channel: string | null; doc_no: string | null; reimbursed_at: string | null; reimbursed_channel: string | null; invoice_to_hp: boolean | null }
-export interface CloseIn { id: string; profile_id: string; who: string; closed_at: string; shift_code: string | null; bill_total: number | null; pay_qr: number | null; pay_cash: number | null; pay_card: number | null }
+export interface CloseIn { id: string; profile_id: string; who: string; closed_at: string; shift_code: string | null; bill_total: number | null; pay_qr: number | null; pay_cash: number | null; pay_card: number | null; fixes?: { recorded_as: string; actual: string; amount: number }[] }
 export interface Sale { at: string; amount: number }
 
 const DAY = 864e5
@@ -63,7 +63,7 @@ export function inflows(txs: Tx[], sales: Sale[]): Inflow[] {
   return out.reverse()
 }
 
-export interface CloseIssue { c: CloseIn; sum: number | null; diff: number }
+export interface CloseIssue { c: CloseIn; sum: number | null; diff: number; twice?: boolean }
 /** ใบปิดกะที่ยอดแยกช่องทางไม่เท่ายอดบิล หรือไม่ได้กรอก (ไม่นับใบที่ส่งซ้ำภายใน 30 นาที) */
 export function closeIssues(cs: CloseIn[]): CloseIssue[] {
   return cs.flatMap<CloseIssue>((c) => {
@@ -73,6 +73,9 @@ export function closeIssues(cs: CloseIn[]): CloseIssue[] {
       return total && !twin ? [{ c, sum: null, diff: -total }] : []
     }
     const sum = r2(Number(c.pay_qr ?? 0) + Number(c.pay_cash ?? 0) + Number(c.pay_card ?? 0))
-    return Math.abs(sum - total) > 1 ? [{ c, sum, diff: r2(sum - total) }] : []
+    if (Math.abs(sum - total) > 1) return [{ c, sum, diff: r2(sum - total) }]
+    // แก้ช่องทางแล้วติดลบ = กรอกยอดที่แก้แล้ว + ลงรายการช่องทางผิดซ้ำอีก
+    const after = (k: 'qr' | 'cash' | 'card', v: number | null) => (c.fixes ?? []).reduce((n, f) => n + (f.actual === k ? f.amount : 0) - (f.recorded_as === k ? f.amount : 0), Number(v ?? 0))
+    return after('qr', c.pay_qr) < -1 || after('cash', c.pay_cash) < -1 || after('card', c.pay_card) < -1 ? [{ c, sum, diff: 0, twice: true }] : []
   })
 }
