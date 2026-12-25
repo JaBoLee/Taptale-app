@@ -868,16 +868,23 @@ function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; 
   const { t } = useTranslation()
   const [c, setC] = useState<{ channel: Ch; holder: string; paid_on: string; amount: string }>({ channel: 'transfer', holder: '', paid_on: ymd(), amount: String(e.amount) })
   const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
   // ค่าเบียร์: ได้เครดิต → แสดงวันครบกำหนด
   const due = e.source === 'keg' && credit ? addDays(e.entry_date, creditDays(credit, e.vendor)) : null
   const ok = async () => {
     const amount = Number(c.amount)
     if (!(amount > 0)) return
     setBusy(true)
-    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null, amount,
+    // ยอดจริงต่างจากที่ลงไว้ → แก้ผ่าน ledger_edit (เก็บประวัติ + ราคาถังเปลี่ยนตาม ไม่เกิดแถวส่วนต่างซ้ำ)
+    if (Math.abs(amount - e.amount) > 0.001) {
+      const { error: ee } = await sb.rpc('ledger_edit', { p_id: e.id, p_patch: { amount }, p_reason: t('ledit.paid_reason'), p_seen: null })
+      if (ee) { setBusy(false); setErr(editErr(ee.message, t)); return }
+    }
+    const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null,
       paid_on: c.channel === 'partner' ? null : c.paid_on || null }).eq('id', e.id)
     setBusy(false)
-    if (!error) onDone()
+    if (error) setErr(t('common.save_failed'))
+    else onDone()
   }
   return (
     <div className="flex flex-col gap-2 rounded-2xl bg-field p-3">
@@ -889,6 +896,7 @@ function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; 
       <Field label={t('acct.amount_paid')}><input className={inputCls} inputMode="decimal" value={c.amount} onChange={(ev) => setC({ ...c, amount: ev.target.value })} /></Field>
       <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ ...c, channel, holder })} />
       {c.channel !== 'partner' && <PaidOn value={c.paid_on} onChange={(v) => setC({ ...c, paid_on: v })} />}
+      {err && <Msg msg={{ ok: false, text: err }} />}
       <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder) || !(Number(c.amount) > 0)} onClick={ok}>{t('acct.confirm_ok')}</Button>
     </div>
   )

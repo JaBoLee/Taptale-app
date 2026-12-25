@@ -1322,6 +1322,7 @@
     "e_drawer_locked": "Date and payment method of a drawer entry cannot be changed",
     "e_reason_required": "Enter a reason first",
     "e_holder_required": "Choose a person first",
-    "e_not_owner": "Owners only"
+    "e_not_owner": "Owners only",
+    "paid_reason": "Actual amount when paid"
   }
 }
