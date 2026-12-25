@@ -23,6 +23,6 @@ select json_build_object(
   'jc', (select json_build_array(bill_total, pay_qr, pay_cash, pay_card) from shift_closes where id = '17e30dd9-9e94-4a62-b1e1-b94576d3bc1d'),
   'fix', (select json_agg(json_build_array(recorded_as, actual, amount)) from payment_fixes where shift_close_id = '17e30dd9-9e94-4a62-b1e1-b94576d3bc1d'),
   'ipa', (select json_agg(json_build_array(entry_date, amount, channel, description)) from ledger where description ilike '%West Coast IPA%' and entry_date >= '2026-12-01'),
-  'keg', (select json_agg(json_build_array(name, received_at, cost)) from kegs where name ilike '%West Coast IPA%'),
+  'keg', (select json_agg(json_build_array(beer_name, received_at, cost)) from kegs where beer_name ilike '%West Coast IPA%'),
   'hist', (select json_agg(json_build_array(action, reason)) from ledger_history where before->>'description' ilike '%West Coast IPA%'),
   'book', book_balance('2026-12-25')) as result;
