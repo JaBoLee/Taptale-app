@@ -1131,7 +1131,7 @@
     "busy": "Reading…",
     "tab": "Bank check",
     "title": "Check against the bank",
-    "hint": "Reads the K PLUS emails forwarded by the shop every day at 04:00 · shop accounts only · nothing is posted until an owner taps",
+    "hint": "Reads the K PLUS emails forwarded by the shop every day at 04:00 · shop accounts only · nothing is posted until an owner taps · recorded emails go to Trash",
     "pull": "Read emails now",
     "pulled": "Done · {{n}} new",
     "failed": "Could not read {{e}}",

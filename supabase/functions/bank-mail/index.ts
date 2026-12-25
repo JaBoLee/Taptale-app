@@ -1,7 +1,7 @@
 // Edge Function: อ่านอีเมลแจ้งเตือน K PLUS ที่ร้านส่งต่อมา → bank_txns (รอเทียบกับบัญชี ไม่ลงบัญชีเอง)
 // เรียกโดย cron ทุกวัน 04:00 ไทย (run_bank_mail) หรือเจ้าของกดในแอป
 // secrets: SHOP_MAIL_USER (กล่องที่รับเมลส่งต่อ = mathfirststep), SHOP_MAIL_APP_PASSWORD (รหัสผ่านสำหรับแอปของ Google 16 ตัว)
-// ขอเฉพาะเมลที่ส่งถึง SHOP (อีเมลร้าน) · เมลธนาคารส่วนตัวในกล่องเดียวกันไม่ถูกดึง · อ่านอย่างเดียว · บัญชีที่ไม่อยู่ใน money_accounts ทิ้งทันที ไม่บันทึก
+// ขอเฉพาะเมลที่ส่งถึง SHOP (อีเมลร้าน) · เมลธนาคารส่วนตัวในกล่องเดียวกันไม่ถูกดึง · บันทึกแล้วย้ายเมลฉบับนั้นไปถังขยะ · บัญชีที่ไม่อยู่ใน money_accounts ทิ้งทันที ไม่บันทึก
 import { createClient } from 'jsr:@supabase/supabase-js@2'
 import { acctKeys, readBank } from './logic.ts'
 
@@ -51,13 +51,18 @@ Deno.serve(async (req) => {
     const back = last?.[0] ? new Date(Date.parse(last[0].occurred_at) - 5 * 864e5).toISOString().slice(0, 10) : START
     const since = !ok || back < START ? START : back
     conn = await Deno.connectTls({ hostname: 'imap.gmail.com', port: 993 })
-    const r = await readBank(conn, user, pass, SHOP, since, keys)
-    const { data: have } = await sb.from('bank_txns').select('ref_no').in('ref_no', r.txns.map((t) => t.ref_no!))
-    const known = new Set((have ?? []).map((x) => x.ref_no))
-    const fresh = [...new Map(r.txns.filter((t) => !known.has(t.ref_no)).map((t) => [t.ref_no, t])).values()]
-    if (fresh.length) { const { error } = await sb.from('bank_txns').insert(fresh.map((t) => ({ ...t, kind: 'out' }))); if (error) throw new Error('save: ' + error.message) }
+    let added = 0
+    const r = await readBank(conn, user, pass, SHOP, since, keys, async (txns) => {
+      if (!txns.length) return
+      const { data: have, error: e1 } = await sb.from('bank_txns').select('ref_no').in('ref_no', txns.map((t) => t.ref_no!))
+      if (e1) throw new Error('save: ' + e1.message)
+      const known = new Set((have ?? []).map((x) => x.ref_no))
+      const fresh = [...new Map(txns.filter((t) => !known.has(t.ref_no)).map((t) => [t.ref_no, t])).values()]
+      if (fresh.length) { const { error } = await sb.from('bank_txns').insert(fresh.map((t) => ({ ...t, kind: 'out' }))); if (error) throw new Error('save: ' + error.message) }
+      added = fresh.length
+    })
     await sb.from('app_settings').upsert({ key: 'bank_mail_ok', value: { at: new Date().toISOString() }, updated_at: new Date().toISOString() })
-    return await save({ ok: true, found: r.found, added: fresh.length, other: r.other, unread: r.unread, scb: r.scb, since })
+    return await save({ ok: true, found: r.found, added, trashed: r.trashed, other: r.other, unread: r.unread, scb: r.scb, since })
   } catch (e) {
     console.error(e)
     const m = String(e)
