@@ -8,7 +8,7 @@ import { Button, Card, Empty, Field, Msg, Page, Row, Seg, inputCls } from '../co
 import { PosTab, loadPosMonth } from '../components/PosTab'
 import { entityFor } from '../../supabase/functions/account-sync/logic'
 import { BalanceTab } from '../components/BalanceTab'
-import { BankMailTab } from '../components/BankMailTab'
+import { BankAlert, BankMailTab, useBankRecon } from '../components/BankMailTab'
 import { loadKegCredit, creditDays, prevMonth, type KegCredit } from '../lib/ownerTodo'
 import { DupGuard, DupesCard, findSimilar, type Similar } from '../components/Dupes'
 
@@ -1119,6 +1119,7 @@ export default function Accounting() {
   const [showNew, setShowNew] = useState(q.get('new') === '1')
   const [tool, setTool] = useState<'' | 'pos' | 'money' | 'bank'>(() => { const x = q.get('tab'); return x === 'pos' || x === 'bank' ? x : x === 'bal' || x === 'cash' || x === 'money' ? 'money' : '' })
   const [credit, setCredit] = useState<KegCredit | null>(null)
+  const bank = useBankRecon()
   useEffect(() => { loadKegCredit().then(setCredit) }, [])
   const exportPrev = q.get('export') === 'prev'
   const [owners, setOwners] = useState<Member[]>([])
@@ -1202,6 +1203,7 @@ export default function Accounting() {
       {showNew && <NewEntry owners={owners} onDone={load} initialBill={q.get('bill')} />}
 
       <DupesCard onDone={load} />
+      {tool !== 'bank' && <BankAlert r={bank} onOpen={() => { setTool('bank'); setTimeout(() => document.getElementById('bank-report')?.scrollIntoView({ behavior: 'smooth' }), 80) }} />}
 
       <Card>
         <span className="text-[15px] font-semibold">{t('acct.waiting', { n: waiting })}</span>
@@ -1252,7 +1254,7 @@ export default function Accounting() {
       </details>
       {tool === 'money' && <><BalanceTab /><CashTab month={month} owners={owners} /></>}
       {tool === 'pos' && <PosTab month={month} />}
-      {tool === 'bank' && <BankMailTab onDone={load} />}
+      {tool === 'bank' && <div id="bank-report" className="flex scroll-mt-4 flex-col gap-3"><BankMailTab r={bank} onDone={load} /></div>}
       <p className="rounded-2xl bg-sand px-4 py-2.5 text-xs font-semibold leading-relaxed text-ink2">{t('acct.drive_note')}</p>
     </Page>
   )
