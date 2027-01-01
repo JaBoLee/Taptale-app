@@ -24,6 +24,7 @@ async function viaClaude(key: string, texts: string[], kind: Kind) {
     body: JSON.stringify({
       model: Deno.env.get('ANTHROPIC_MODEL') ?? 'claude-haiku-5-5',
       max_tokens: 2000,
+      thinking: { type: 'disabled' }, // งานแปลสั้น ๆ ไม่ต้องคิดก่อน (เร็วและถูกกว่า)
       messages: [{
         role: 'user',
         content: `Translate these Thai ${hint} into English and Burmese (Myanmar script). ` +
@@ -34,7 +35,7 @@ async function viaClaude(key: string, texts: string[], kind: Kind) {
   })
   if (!res.ok) throw new Error(`claude ${res.status}`)
   const data = await res.json()
-  const text: string = data.content?.[0]?.text ?? ''
+  const text: string = (data.content ?? []).find((c: { type: string }) => c.type === 'text')?.text ?? ''
   const parsed = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1))
   return { en: parsed.en as string[], my: parsed.my as string[] }
 }
