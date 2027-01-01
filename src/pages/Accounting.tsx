@@ -48,17 +48,20 @@ function monthRange(m: string) {
 type Ch = 'cash' | 'transfer' | 'owner_cash' | 'partner'
 /** ช่องทางที่ต้องระบุคน: เงินสดที่เจ้าของถือ / หุ้นส่วนจ่ายก่อน */
 const needsWho = (c: string) => c === 'owner_cash' || c === 'partner'
+/** จ่ายจากเงินในลิ้นชัก: ลงรายจ่ายก่อนโดยยังไม่ระบุช่องทาง แล้วผูกกับลิ้นชัก (0035) — เงินลิ้นชักถูกหักด้วย */
+const toDrawer = async (id: string, date: string | null, force: boolean) => (await sb.rpc('ledger_to_drawer', { p_id: id, p_date: date || null, p_force: force })).error
 
 /** จ่ายด้วย: โอน/บัตร · เงินสดที่เจ้าของถือ (เลือกคน) · หุ้นส่วนจ่ายก่อน (ค้างคืน) */
-function PaidBy({ channel, holder, owners, income, onChange }: { channel: string; holder: string; owners: Member[]; income?: boolean
+function PaidBy({ channel, holder, owners, income, drawer, onChange }: { channel: string; holder: string; owners: Member[]; income?: boolean; drawer?: boolean
   onChange: (channel: Ch, holder: string) => void }) {
   const { t } = useTranslation()
   const opts = income
     ? [{ value: 'transfer' as const, label: t('acct.ch_in_transfer') }, { value: 'cash' as const, label: t('acct.ch_in_cash') }]
-    : [{ value: 'transfer' as const, label: t('acct.ch_transfer') }, { value: 'owner_cash' as const, label: t('acct.ch_owner_cash') }, { value: 'partner' as const, label: t('acct.ch_partner') }]
+    : [{ value: 'transfer' as const, label: t('acct.ch_transfer') }, ...(drawer ? [{ value: 'cash' as const, label: t('acct.ch_drawer') }] : []), { value: 'owner_cash' as const, label: t('acct.ch_owner_cash') }, { value: 'partner' as const, label: t('acct.ch_partner') }]
   return (
     <>
       <Seg label={income ? t('acct.received_by') : t('acct.channel')} value={channel as Ch} onChange={(v) => onChange(v, holder)} options={opts} />
+      {drawer && !income && channel === 'cash' && <span className="text-xs text-muted">{t('acct.drawer_pay_hint')}</span>}
       {needsWho(channel) && (
         <Field label={channel === 'partner' ? t('acct.partner_who') : t('acct.holder')} hint={channel === 'partner' ? t('acct.partner_hint') : t('acct.holder_hint')}>
           <select className={inputCls} value={holder} onChange={(e) => onChange(channel as Ch, e.target.value)}>
@@ -152,6 +155,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
   }, [r.id, r.ocr?.ai])
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [drawerEx, setDrawerEx] = useState(false)
   /** บันทึกไม่สำเร็จ: บอกเหตุผลบนจอ ไม่ปล่อยให้เงียบ */
   const fail = (m?: string) => { setBusy(false); setMsg({ ok: false, text: `${t('common.save_failed')}${m ? ` (${m})` : ''}` }) }
   /** ปิดใบเสร็จออกจากคิว — ถ้าไม่มีแถวถูกแก้ (สิทธิ์/หายไปแล้ว) ถือว่าไม่สำเร็จ */
@@ -185,7 +189,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     const m = ai!.match!
     setBusy(true)
     const upd: Record<string, unknown> = { evidence_url: r.drive_url ?? null, receipt_id: r.id }
-    if (ai!.type === 'slip' || !m.channel) Object.assign(upd, { channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: f.channel === 'partner' ? null : f.paid_on || null, needs_check: null })
+    if (ai!.type === 'slip' || !m.channel) Object.assign(upd, f.channel === 'cash' ? {} : { channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: f.channel === 'partner' ? null : f.paid_on || null, needs_check: null })
     if (f.doc_no && ai!.type !== 'slip') upd.doc_no = f.doc_no
     if (f.inv_hp) upd.invoice_to_hp = true
     const { error } = await sb.from('ledger').update(upd).eq('id', m.id)
@@ -194,6 +198,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
       if (!count) await sb.from('ledger_lines').update({ ledger_id: m.id }).eq('receipt_id', r.id)
     }
     if (error) return fail(error.message)
+    if (f.channel === 'cash' && !m.channel) { const de = await toDrawer(m.id, f.paid_on, drawerEx); if (de) { setDrawerEx(de.message.includes('drawer_exists')); return fail(editErr(de.message, t)) } }
     await learn()
     const e2 = await closeReceipt({ status: 'posted' })
     if (e2) return fail(e2)
@@ -235,6 +240,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     if (ticks.size) return postPays()
     const amount = Number(f.amount) || linesTotal(lines)
     const fromDrawer = linked?.source === 'cash_drawer'
+    const drawer = f.channel === 'cash' && !fromDrawer // เลือก "เงินในลิ้นชัก" เอง
     if (!amount) { setMsg({ ok: false, text: t('acct.need_amount') }); return }
     if (needsWho(f.channel) && !f.holder && !fromDrawer) { setMsg({ ok: false, text: t('acct.need_holder') }); return }
     setMsg(null)
@@ -251,12 +257,13 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
     let id = linked?.id ?? null
     let error = null
     const paidOn = f.channel === 'partner' ? null : f.paid_on || null
-    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: paidOn }).eq('id', id))
+    if (id) ({ error } = await sb.from('ledger').update(fromDrawer ? row : { ...row, channel: drawer ? null : f.channel, holder_id: needsWho(f.channel) ? f.holder : null, paid_on: paidOn }).eq('id', id))
     else {
-      const res = await sb.from('ledger').insert({ ...row, description: r.note, source: 'receipt', receipt_id: r.id, channel: f.channel,
+      const res = await sb.from('ledger').insert({ ...row, description: r.note, source: 'receipt', receipt_id: r.id, channel: drawer ? null : f.channel,
         holder_id: needsWho(f.channel) ? f.holder : null, paid_on: paidOn }).select('id').single()
       error = res.error; id = (res.data as { id: string } | null)?.id ?? null
     }
+    if (!error && id && drawer) { const de = await toDrawer(id, paidOn, force || !linked || drawerEx); if (de) { setDrawerEx(de.message.includes('drawer_exists')); if (!linked) setLinked({ id, cash_movement_id: null }); return fail(editErr(de.message, t)) } }
     if (!error && id && picked) await sb.from('ledger').update({ receipt_id: r.id }).eq('id', id)
     if (!error && id) error = await saveLedgerLines(id, lines, linked?.cash_movement_id, r.id)
     if (!error && r.supplier_id) await sb.from('suppliers').update({ invoice_to_hp: f.inv_hp }).eq('id', r.supplier_id)
@@ -333,7 +340,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
         </Field>
       )}
       {r.kind === 'goods' && <span className="rounded-xl border-[1.5px] border-line bg-paper px-3 py-2 text-xs font-semibold text-tealink">✓ {t('acct.goods_by_staff')}</span>}
-      {linked !== undefined && linked?.source !== 'cash_drawer' && <PaidBy channel={f.channel} holder={f.holder} owners={owners} onChange={(c, h) => setF({ ...f, channel: c, holder: h })} />}
+      {linked !== undefined && linked?.source !== 'cash_drawer' && <PaidBy drawer={!ai || ai.type === 'receipt'} channel={f.channel} holder={f.holder} owners={owners} onChange={(c, h) => setF({ ...f, channel: c, holder: h })} />}
       {linked !== undefined && linked?.source !== 'cash_drawer' && f.channel !== 'partner' && <PaidOn value={f.paid_on} onChange={(v) => setF({ ...f, paid_on: v })} />}
       {linked?.source === 'cash_drawer' && <span className="w-fit rounded-xl bg-tealbg px-3 py-1.5 text-xs font-bold text-tealink">{t('acct.from_drawer')}</span>}
       <label className="flex min-h-11 items-center gap-2 text-sm">
@@ -354,7 +361,7 @@ function ReceiptReview({ r, owners, onDone }: { r: Rcpt; owners: Member[]; onDon
 }
 
 /** ข้อความผิดพลาดจากฟังก์ชัน ledger_edit / ledger_cancel / ledger_restore */
-const EDIT_ERR = ['changed', 'drawer_locked', 'reason_required', 'holder_required', 'not_owner']
+const EDIT_ERR = ['changed', 'drawer_locked', 'reason_required', 'holder_required', 'not_owner', 'drawer_exists']
 const editErr = (m: string | undefined, t: (k: string) => string) => { const k = EDIT_ERR.find((x) => m?.includes(x)); return k ? t(`ledit.e_${k}`) : t('common.save_failed') }
 
 interface EditForm { entry_date: string; amount: string; category: string; vendor: string; doc_no: string; description: string; channel: string; holder: string; paid_on: string; inv_hp: boolean; lines: Line[]; reason: string }
@@ -364,6 +371,7 @@ function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: 
   const [url, setUrl] = useState<string | null>(null)
   const [f, setF] = useState<EditForm | null>(null)
   const [cancelWhy, setCancelWhy] = useState<string | null>(null)
+  const [exists, setExists] = useState(false)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
@@ -386,22 +394,25 @@ function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: 
     if (!f) return
     setBusy(true); setErr(null)
     let error: { message: string } | null = null
+    const goDrawer = ready && expense && f.channel === 'cash' && e.channel !== 'cash'
     if (ready) {
       // ส่งเฉพาะช่องที่เปลี่ยน
       const next: Record<string, unknown> = { entry_date: f.entry_date, amount: Number(f.amount), category: f.category, vendor: f.vendor.trim() || null, doc_no: f.doc_no.trim() || null, description: f.description.trim() || null,
         channel: f.channel || null, holder_id: needsWho(f.channel) ? f.holder || null : null, paid_on: f.channel === 'partner' ? null : f.paid_on || null, invoice_to_hp: expense && f.inv_hp }
       const cur: Record<string, unknown> = { ...e, category: e.category ?? 'other', invoice_to_hp: !!e.invoice_to_hp }
-      const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== (cur[k] ?? null)))
+      const patch = Object.fromEntries(Object.entries(next).filter(([k, v]) => v !== (cur[k] ?? null) && !(goDrawer && ['channel', 'holder_id', 'paid_on'].includes(k))))
       const linesChanged = JSON.stringify(f.lines) !== JSON.stringify(startLines())
       if (Object.keys(patch).length || linesChanged) ({ error } = await sb.rpc('ledger_edit', { p_id: e.id, p_patch: patch, p_reason: f.reason.trim() || null, p_seen: e.updated_at ?? null }))
       if (!error && linesChanged) error = await saveLedgerLines(e.id, f.lines, e.cash_movement_id, e.receipt_id)
+      // บันทึกช่องอื่นไปแล้ว แต่ผูกลิ้นชักไม่ผ่าน → โหลดค่าใหม่ ให้เลือกอีกครั้งได้
+      if (!error && goDrawer) error = await toDrawer(e.id, f.paid_on || f.entry_date, exists)
     } else {
       ({ error } = await sb.from('ledger').update({ vendor: f.vendor || null, doc_no: f.doc_no || null, invoice_to_hp: expense && f.inv_hp, ...(expense && e.entity ? { entity: f.inv_hp ? 'hp' : 'iew' } : {}) }).eq('id', e.id))
       if (!error) error = await saveLedgerLines(e.id, f.lines, e.cash_movement_id, e.receipt_id)
     }
     setBusy(false)
-    if (error) { setErr(editErr(error.message, t)); return }
-    setF(null); onSaved()
+    if (error) { setExists(error.message.includes('drawer_exists')); setErr(editErr(error.message, t)); if (goDrawer) onSaved(); return }
+    setF(null); setExists(false); onSaved()
   }
   const cancel = async () => {
     setBusy(true); setErr(null)
@@ -412,7 +423,7 @@ function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: 
   }
 
   if (f) {
-    const base = expense ? ['transfer', 'owner_cash', 'partner'] : ['transfer', 'cash']
+    const base = expense ? ['transfer', 'cash', 'owner_cash', 'partner'] : ['transfer', 'cash']
     const chans = (e.channel && !base.includes(e.channel) ? [e.channel, ...base] : base) as string[]
     const amt = Number(f.amount)
     const ok = !ready || (!!amt && !!f.entry_date && !(needsWho(f.channel) && !f.holder) && !(amountChanged && !f.reason.trim()))
@@ -435,7 +446,7 @@ function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: 
               <>
                 <span className="-mb-1.5 text-[13px] font-semibold text-ink">{t(expense ? 'acct.channel' : 'acct.received_by')}</span>
                 <Seg label={t(expense ? 'acct.channel' : 'acct.received_by')} value={f.channel} onChange={(v) => setF({ ...f, channel: v, paid_on: v !== 'partner' && !f.paid_on && !e.channel ? ymd() : f.paid_on })}
-                  options={chans.map((c) => ({ value: c, label: t(!expense && (c === 'cash' || c === 'transfer') ? `acct.ch_in_${c}` : `acct.ch_${c}`) }))} />
+                  options={chans.map((c) => ({ value: c, label: t(!expense && (c === 'cash' || c === 'transfer') ? `acct.ch_in_${c}` : expense && c === 'cash' ? 'acct.ch_drawer' : `acct.ch_${c}`) }))} />
                 {needsWho(f.channel) && (
                   <Field label={t(f.channel === 'partner' ? 'acct.partner_who' : 'acct.holder')}>
                     <select className={inputCls} value={f.holder} onChange={(x) => setF({ ...f, holder: x.target.value })}>
@@ -465,7 +476,7 @@ function EntryDetail({ e, lines, owners, ready, hist, reported, onSaved }: { e: 
         {ready && (isReported(e.entry_date) || isReported(f.entry_date)) && <span className="rounded-xl bg-amberbg px-3 py-2 text-xs text-amberink">{t('ledit.reported_note')}</span>}
         {ready && <Field label={t(amountChanged ? 'ledit.reason_must' : 'ledit.reason')}><input className={inputCls} value={f.reason} placeholder={t('ledit.reason_ph')} onChange={(x) => setF({ ...f, reason: x.target.value })} /></Field>}
         {err && <Msg msg={{ ok: false, text: err }} />}
-        <div className="grid grid-cols-2 gap-2"><Button onClick={() => setF(null)}>{t('common.back')}</Button><Button variant="primary" disabled={busy || !ok} onClick={save}>{t('common.save')}</Button></div>
+        <div className="grid grid-cols-2 gap-2"><Button onClick={() => setF(null)}>{t('common.back')}</Button><Button variant="primary" disabled={busy || !ok} onClick={save}>{t(exists ? 'ledit.drawer_force' : 'common.save')}</Button></div>
       </div>
     )
   }
@@ -895,6 +906,7 @@ function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   // ค่าเบียร์: ได้เครดิต → แสดงวันครบกำหนด
+  const [exists, setExists] = useState(false)
   const due = e.source === 'keg' && credit ? addDays(e.entry_date, creditDays(credit, e.vendor)) : null
   const ok = async () => {
     const amount = Number(c.amount)
@@ -904,6 +916,12 @@ function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; 
     if (Math.abs(amount - e.amount) > 0.001) {
       const { error: ee } = await sb.rpc('ledger_edit', { p_id: e.id, p_patch: { amount }, p_reason: t('ledit.paid_reason'), p_seen: null })
       if (ee) { setBusy(false); setErr(editErr(ee.message, t)); return }
+    }
+    if (c.channel === 'cash') {
+      const de = await toDrawer(e.id, c.paid_on, exists)
+      setBusy(false)
+      if (!de) { onDone(); return }
+      setExists(de.message.includes('drawer_exists')); setErr(editErr(de.message, t)); return
     }
     const { error } = await sb.from('ledger').update({ channel: c.channel, holder_id: needsWho(c.channel) ? c.holder : null, needs_check: null,
       paid_on: c.channel === 'partner' ? null : c.paid_on || null }).eq('id', e.id)
@@ -919,10 +937,10 @@ function UnpaidRow({ e, owners, credit, onDone }: { e: Entry; owners: Member[]; 
         {e.needs_check && <span className="text-xs font-semibold text-amberink">{e.needs_check}</span>}</span>
         <b className="shrink-0">{fmtMoney(e.amount)}</b></Row>
       <Field label={t('acct.amount_paid')}><input className={inputCls} inputMode="decimal" value={c.amount} onChange={(ev) => setC({ ...c, amount: ev.target.value })} /></Field>
-      <PaidBy channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ ...c, channel, holder })} />
+      <PaidBy drawer channel={c.channel} holder={c.holder} owners={owners} onChange={(channel, holder) => setC({ ...c, channel, holder })} />
       {c.channel !== 'partner' && <PaidOn value={c.paid_on} onChange={(v) => setC({ ...c, paid_on: v })} />}
       {err && <Msg msg={{ ok: false, text: err }} />}
-      <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder) || !(Number(c.amount) > 0)} onClick={ok}>{t('acct.confirm_ok')}</Button>
+      <Button variant="primary" disabled={busy || (needsWho(c.channel) && !c.holder) || !(Number(c.amount) > 0)} onClick={ok}>{t(exists ? 'ledit.drawer_force' : 'acct.confirm_ok')}</Button>
     </div>
   )
 }
@@ -987,6 +1005,7 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
   const amount = Number(mf.amount) || linesTotal(mLines)
   const ok = !!amount && !(needsWho(mf.channel) && !mf.holder) && (kind !== 'bill' || !!bill) && (kind !== 'partner' || !!mf.description.trim() || !!mf.vendor.trim())
   const [dup, setDup] = useState<Similar[]>([])
+  const drawer = mf.channel === 'cash' && mf.direction === 'expense'
   const save = async (force = false) => {
     if (!ok) return
     setBusy(true)
@@ -1006,9 +1025,10 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
       }
       const expense = mf.direction === 'expense'
       const { data: ins, error } = await sb.from('ledger').insert({ entry_date: mf.entry_date, direction: mf.direction, amount, category: kind === 'partner' && mf.category === 'other' ? 'supplies' : mf.category,
-        vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: mf.channel, receipt_id: receiptId,
+        vendor: mf.vendor || null, description: mf.description || null, doc_no: mf.doc_no || null, source: 'manual', channel: drawer ? null : mf.channel, receipt_id: receiptId,
         invoice_to_hp: expense && mf.inv_hp, holder_id: needsWho(mf.channel) ? mf.holder : null }).select('id').single()
       if (error) throw error
+      if (drawer && await toDrawer((ins as { id: string }).id, mf.entry_date, true)) { setMsg({ ok: false, text: t('acct.drawer_later') }); setBusy(false); onDone(); return }
       if (mLines.length && await saveLedgerLines((ins as { id: string }).id, mLines)) throw new Error('lines')
       setMsg({ ok: true, text: t('common.saved') })
       setMf({ ...blank, channel: mf.channel, holder: kind === 'partner' ? mf.holder : '' }); setBill(''); setMLines([]); setFile(null)
@@ -1071,7 +1091,7 @@ function NewEntry({ owners, onDone, initialBill }: { owners: Member[]; onDone: (
         {file ? file.name : t('acct.photo_opt')}
         <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </label>
-      {kind !== 'partner' && <PaidBy channel={mf.channel} holder={mf.holder} owners={owners} income={mf.direction === 'income'} onChange={(c, h) => setMf({ ...mf, channel: c, holder: h })} />}
+      {kind !== 'partner' && <PaidBy drawer channel={mf.channel} holder={mf.holder} owners={owners} income={mf.direction === 'income'} onChange={(c, h) => setMf({ ...mf, channel: c, holder: h })} />}
       {mf.direction === 'expense' && (
         <label className="flex min-h-11 items-center gap-2 text-sm">
           <input type="checkbox" className="h-5 w-5 accent-amberink" checked={mf.inv_hp} onChange={(e) => setMf({ ...mf, inv_hp: e.target.checked })} />{t('acct.inv_hp')}

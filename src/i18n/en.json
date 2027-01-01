@@ -747,7 +747,10 @@
     "less": "Show latest 5 only",
     "need_amount": "Enter the total first, then confirm again",
     "need_holder": "Choose who holds or paid first",
-    "cash_month": "Cash this month"
+    "cash_month": "Cash this month",
+    "ch_drawer": "Cash in drawer",
+    "drawer_pay_hint": "Taken from the drawer on the paid date",
+    "drawer_later": "Expense saved, but the drawer was not updated. Choose again in To do → Unpaid expenses"
   },
   "pay": {
     "title": "Payroll",
@@ -1388,6 +1391,8 @@
     "e_reason_required": "Enter a reason first",
     "e_holder_required": "Choose a person first",
     "e_not_owner": "Owners only",
-    "paid_reason": "Actual amount when paid"
+    "paid_reason": "Actual amount when paid",
+    "e_drawer_exists": "A drawer expense with the same amount already exists and may be the same one. If so, cancel this entry; if not, confirm",
+    "drawer_force": "Different entry · confirm"
   }
 }
